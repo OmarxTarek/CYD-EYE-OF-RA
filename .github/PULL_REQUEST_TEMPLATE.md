@@ -4,14 +4,12 @@
 ## Component(s) Touched
 - [ ] `main`
 - [ ] `core`
-- [ ] `board_hal`
 - [ ] `ui`
-- [ ] `wifi_tools`
-- [ ] `ble_tools`
-- [ ] `crypto_tools`
-- [ ] `network_tools`
+- [ ] `wifi`
+- [ ] `bluetooth`
+- [ ] `crypto`
 - [ ] `storage`
-- [ ] `ir` / `nfc` / `subghz`
+- [ ] `hardware`
 - [ ] `tests` / `docs` / `.github`
 
 ## Checklist

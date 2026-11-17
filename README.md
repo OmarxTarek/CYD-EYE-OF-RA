@@ -1,48 +1,40 @@
 # CYD-EYE-OF-RA
-A modular ESP32 CYD 2.8-inch cybersecurity firmware developed as a university project, featuring Wi-Fi, BLE, cryptography, network diagnostics, and hardware expansion tools.
+A modular ESP32 CYD 2.8-inch cybersecurity firmware developed as a university project, featuring Wi-Fi, Bluetooth, cryptography, storage, and hardware expansion tools.
 
 ## Project Structure
 ```text
-CYD-EYE-OF-RA/
-├── .github/
-│   ├── workflows/
-│   │   └── build.yml
-│   └── PULL_REQUEST_TEMPLATE.md
+CYD-Security-Firmware/
 ├── main/
 │   ├── CMakeLists.txt
 │   └── main.cpp
 ├── components/
 │   ├── core/
-│   ├── board_hal/
 │   ├── ui/
-│   ├── wifi_tools/
-│   ├── ble_tools/
-│   ├── crypto_tools/
-│   ├── network_tools/
+│   ├── wifi/
+│   ├── bluetooth/
+│   ├── crypto/
 │   ├── storage/
-│   ├── ir/
-│   ├── nfc/
-│   └── subghz/
-├── tests/
+│   └── hardware/
 ├── docs/
-│   ├── architecture/
-│   ├── hardware/
-│   └── test-results/
+├── tests/
+├── .github/
+│   ├── workflows/
+│   │   └── build.yml
+│   └── PULL_REQUEST_TEMPLATE.md
 ├── CMakeLists.txt
-├── sdkconfig.defaults
 ├── README.md
 └── LICENSE
 ```
 
 ## Contributing (Branch Workflow)
-Do **not** commit or push directly to `main`. Always work on a feature branch and open a Pull Request:
+Do **not** commit or push directly to `main`. Always work on your branch and open a Pull Request:
 
 ```bash
 git checkout main
 git pull origin main
-git checkout -b feat/<component-name>
+git checkout -b <your-branch>
 # make your changes...
 git add .
 git commit -m "feat(<component>): short description"
-git push -u origin feat/<component-name>
+git push -u origin <your-branch>
 ```
