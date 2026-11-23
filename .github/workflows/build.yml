@@ -1,21 +1,45 @@
-name: ESP-IDF Build
+name: Build (CYD-2432S028)
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
-  build:
+  compile:
+    name: Build CYD-2432S028
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Build firmware with ESP-IDF
-        uses: espressif/esp-idf-ci-action@v1
+      - uses: actions/checkout@v4
         with:
-          esp_idf_version: v5.3
-          target: esp32
-          command: idf.py build
+          submodules: recursive
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install build deps (multilib)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-multilib libc6-dev-i386
+
+      - name: Install PlatformIO
+        run: pip install platformio requests esptool intelhex
+
+      - name: Build
+        run: platformio run -e CYD-2432S028
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EyeOfRa-CYD-2432S028
+          path: Bruce-*.bin
+          retention-days: 14
+          if-no-files-found: error
