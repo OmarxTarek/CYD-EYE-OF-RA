@@ -16,13 +16,18 @@ AGPL-3.0, inherited from Bruce (copyleft — any distributed derivative must sta
 
 ## Target board
 
-`boards/CYD-2432S028/` — build with the `CYD-2432S028` PlatformIO environment. See `UPSTREAM_README.md` for the general build/flash process; it's unchanged from upstream Bruce for now.
+`boards/CYD-2432S028/` — configured as the default PlatformIO environment (`default_envs = CYD-2432S028` in `platformio.ini`). Build with `pio run` (or `pio run -e CYD-2432S028`). See `UPSTREAM_README.md` for the general build/flash process.
+
+## Project structure & team ownership
+
+- **Folder map ("where does my code go?"):** [`docs/STRUCTURE.md`](./docs/STRUCTURE.md)
+- **Team roles:** [`docs/ROLES.md`](./docs/ROLES.md)
 
 ## What's ours vs. upstream
 
-- Everything under `boards/`, `lib/`, `src/`, `include/`, build tooling (`platformio.ini`, `build.py`, etc.) is vendored from Bruce at the commit recorded in `NOTICE.md`.
-- Our own work goes in clearly-named new modules/files on top of this base — we do not silently rewrite upstream files without a reason documented in the PR.
-- Anything we change in an upstream file should be small, intentional, and called out in the PR description so future `git fetch`/rebase against Bruce doesn't get painful.
+- Everything under `boards/`, `lib/`, `src/core/`, `src/hal/`, upstream `src/modules/*`, `include/`, and build tooling (`platformio.ini`, `build.py`, etc.) is vendored from Bruce at the commit recorded in `NOTICE.md`.
+- Our own new firmware work goes in [`src/modules/eye_of_ra/`](./src/modules/eye_of_ra/), and the PC offload server goes in [`companion/`](./companion/) — we do not silently rewrite upstream files without a reason documented in the PR.
+- Anything we change in an upstream file should be small, intentional, and called out in the PR description.
 
 ## Contributing (Branch Workflow)
 

@@ -2,6 +2,8 @@
 
 Who owns what, now that the firmware base is settled. This supersedes the role split in the planning sheet wherever the two disagree — the sheet was written before we vendored Bruce in ([PR #2](https://github.com/OmarxTarek/CYD-EYE-OF-RA/pull/2), merged into `main`), and a lot of what used to be "build from scratch" is now "adapt what Bruce already does" for most of you. Full attribution/context: [`NOTICE.md`](../NOTICE.md).
 
+For the exact folder & file map showing where each teammate should work, see [`docs/STRUCTURE.md`](./STRUCTURE.md).
+
 **Repo rule, unchanged:** no direct commits to `main`. Branch → PR → review → merge.
 
 ---
