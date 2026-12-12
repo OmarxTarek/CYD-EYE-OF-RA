@@ -1,22 +1,25 @@
 # ROLES — Eye of Ra
 
-Who owns what, now that the firmware base is settled. This supersedes the role split in the planning sheet wherever the two disagree — the sheet was written before we vendored Bruce in ([PR #2](https://github.com/OmarxTarek/CYD-EYE-OF-RA/pull/2), merged into `main`), and a lot of what used to be "build from scratch" is now "adapt what Bruce already does" for most of you. Full attribution/context: [`NOTICE.md`](../NOTICE.md).
+Who owns what, now that the firmware base, modular starter code, companion server, and 3D enclosure are in place. This supersedes the early planning sheet wherever the two disagree — the sheet was written before we vendored Bruce in ([PR #2](https://github.com/OmarxTarek/CYD-EYE-OF-RA/pull/2), merged into `main`), and a lot of what used to be "build from scratch" is now "adapt Bruce cleanly and extend `src/modules/eye_of_ra/`." Full attribution/context: [`NOTICE.md`](../NOTICE.md).
 
-For the exact folder & file map showing where each teammate should work, see [`docs/STRUCTURE.md`](./STRUCTURE.md).
+- **Folder map & starter files:** [`docs/STRUCTURE.md`](./STRUCTURE.md)
+- **Team onboarding & AXIS Exhibition runbook:** [`docs/EXHIBITION_CHECKLIST.md`](./EXHIBITION_CHECKLIST.md)
+- **QA & hardware test matrix (`T-01` – `T-16`):** [`tests/TEST_MATRIX.md`](../tests/TEST_MATRIX.md)
+- **3D enclosure print & assembly guide:** [`docs/hardware/case_phase1/PRINT_GUIDE.md`](./hardware/case_phase1/PRINT_GUIDE.md)
 
-**Repo rule, unchanged:** no direct commits to `main`. Branch → PR → review → merge.
+**Repo rule, unchanged:** no direct commits to `main`. Branch → PR → review → merge. Always run `git submodule update --init --recursive` after cloning or pulling so `lib/` stays synced.
 
 ---
 
 ## @Omar Tarek — Lead / Integration
 
-**Owns:** architecture decisions, the integration branch, PR gates, final release builds.
+**Owns:** architecture decisions, the integration branch, PR gates, final release builds, and [`src/modules/eye_of_ra/eye_of_ra.h`](../src/modules/eye_of_ra/eye_of_ra.h).
 
-Now that Bruce is in, your job shifts from "design a module system from zero" to **keeping four people's changes on top of Bruce from colliding**. That means:
-- Review every PR for: does this touch an upstream Bruce file it didn't need to? (flag it — makes future `git fetch`/rebase against upstream painful)
-- Own the partition/flash budget — Bruce + our additions need to actually fit; watch this as features land, not just at the end
+Now that Bruce and the modular Eye of Ra starter layer are in, your job is **keeping four people's changes on top of Bruce from colliding**:
+- Review every PR for: does this touch an upstream Bruce file it didn't need to? (flag it — makes future rebases painful)
+- Own the 4 MB partition/flash budget (`custom_4Mb.csv`) and runtime heap budget (no PSRAM on `CYD-2432S028`) — watch this as features land, not just at the end
 - Resolve SPI/pin/peripheral conflicts when two modules want the same bus
-- Tag releases, keep the build reproducible from a clean clone
+- Tag releases, keep clean clones reproducible (`git submodule update --init --recursive` + `pio run -e CYD-2432S028`)
 
 **Deliverable:** one compiling, flashable, booting firmware image at every milestone — not four people's branches that only work individually.
 
@@ -24,64 +27,62 @@ Now that Bruce is in, your job shifts from "design a module system from zero" to
 
 ## @rayo (Rayan) — Hardware / UI
 
-**Owns:** display, touch, SD, menus — on real hardware, not just "it compiles."
+**Owns:** display, touch, menus, physical 3D enclosure assembly, and [`src/modules/eye_of_ra/ui/lab_notice.h`](../src/modules/eye_of_ra/ui/lab_notice.h) / `.cpp` — on real hardware, not just "it compiles."
 
-Bruce already has a working UI/menu framework and display driver for `CYD-2432S028`. Your work is now:
-- Confirm Bruce's existing touch calibration is actually good on *our* physical boards (resistive touch drifts board-to-board — don't assume upstream's calibration is correct for ours)
+Bruce already has a working UI/menu framework and display driver for `CYD-2432S028`. Your work is:
+- Confirm Bruce's existing XPT2046 touch calibration is actually good on *our* physical boards (resistive touch drifts board-to-board — don't assume upstream's calibration is correct for ours)
+- Wire up the authorized-lab startup warning gate (`eye_of_ra::showAuthorizedLabNotice()`) and About screen (`eye_of_ra::showEyeOfRaAbout()`) from [`src/modules/eye_of_ra/ui/lab_notice.h`](../src/modules/eye_of_ra/ui/lab_notice.h)
 - Rebrand: boot splash, menu titles, any "Bruce" branding → Eye of Ra, **without touching the NOTICE/attribution** — rebranding the UI is fine, hiding that it's based on Bruce is not (AGPL + academic integrity both care about this)
-- Build whatever new menu entries our original features need (starting with the crypto-attack module, see below)
-- Own hardware stability — 20 consecutive cold boots, no touch/SD/reset weirdness
+- Build new menu entries for our original features (starting with the crypto-attack offload module)
+- Own hardware & enclosure stability — 20 consecutive cold boots (`T-01`), zero ghost touch inside the 3D-printed bezel ([`docs/hardware/case_phase1/PRINT_GUIDE.md`](./hardware/case_phase1/PRINT_GUIDE.md))
 
-**Deliverable:** a boot splash and menu that say Eye of Ra, running reliably on the real 2.8" board.
-
----
-
-## @AbdelrahmanShaalan — Wi-Fi Module (+ crypto capture handoff)
-
-**Owns:** passive Wi-Fi survey, and now the capture side of the crypto-attack feature.
-
-Bruce already ships Wi-Fi tooling — audit what's there before writing anything new; you're likely extending/wiring up existing code, not starting from an empty adapter. New scope on top of the original sheet: **this is the module that captures what the crypto-attack feature needs** (a handshake, or a target on an exposed file share) and hands it off — the actual crack/brute-force logic is a separate piece (see Crypto Module below), you're the "find and grab the material" half.
-- Confirm/extend AP survey: SSID, BSSID, channel, RSSI
-- Add: handshake capture, and a basic check for exposed SMB/FTP/HTTP shares on the test network
-- **Authorized targets only, always** — your own test AP / explicit permission, no exceptions
-
-**Deliverable:** survey screen working, plus a captured handshake or exposed-file target handed off in a format the crypto module can consume.
+**Deliverable:** a boot splash, authorized-lab gate, and menu that say Eye of Ra, running reliably on the assembled 2.8" handheld unit.
 
 ---
 
-## @oalb-afk — BLE / Storage
+## @AbdelrahmanShaalan — Wi-Fi Module (+ Crypto Capture Handoff)
 
-**Owns:** BLE discovery, SD export, report schema — same as the sheet, mostly unchanged by the Bruce swap since storage/export is less upstream-dependent.
+**Owns:** passive Wi-Fi survey, capture handoff into [`src/modules/eye_of_ra/crypto_attack/crypto_offload.h`](../src/modules/eye_of_ra/crypto_attack/crypto_offload.h) / `.cpp`, and coordination with [`companion/server.py`](../companion/server.py).
 
-- Audit Bruce's existing BLE code the same way — likely wiring, not writing from scratch
-- SD mount/unmount, capacity checks, safe no-card behavior
-- CSV/JSON export schema: timestamp, firmware version, results — this format needs to also carry whatever the crypto module produces (a cracked password result), so sync the schema with whoever ends up owning that module before you lock it
+Bruce already ships Wi-Fi tooling — audit what's there before writing anything new; you're extending/wiring existing code, not starting from scratch. Scope:
+- Confirm/extend passive AP survey: SSID, BSSID, channel, RSSI (`T-07`)
+- Capture lab handshake/PMKID or exposed-hash targets and hand them off using `eye_of_ra::CaptureTarget` (`EXPOSED_HASH`, `WPA_HANDSHAKE`, `PMKID`) to `eye_of_ra::OffloadClient` (`T-08`, `T-12`)
+- **Authorized targets only, always** — your own isolated lab AP / explicit written permission, no exceptions
 
-**Deliverable:** BLE device list + working export, schema documented so the crypto module's output slots into it cleanly.
-
----
-
-## @tamim khaled — QA / Security / Docs
-
-**Owns:** CI, test matrix, licensing, docs, demo.
-
-Bigger than before — the Bruce merge raised the legal/process stakes:
-- **License audit is now live, not hypothetical.** We're AGPL-3.0 now (was MIT). Confirm `NOTICE.md` and `LICENSE` are correct and that nothing we add violates AGPL obligations before any public demo/release.
-- CI already got trimmed to one lean job (`CYD-2432S028` only) in the merge — maintain it, don't let it balloon back to Bruce's full 8-board matrix
-- Keep the test matrix (T-01..T-16 style) honest: compiling is not passing, every P0 needs real-hardware evidence
-- First-launch "authorized lab use only" warning — still required, still your call to enforce
-
-**Deliverable:** green CI, real test evidence (not just checkmarks), licensing straight, demo-ready docs.
+**Deliverable:** passive Wi-Fi survey screen working, plus a captured lab target handed off cleanly to the crypto offload client and companion server.
 
 ---
 
-## ⚠️ Not yet assigned: Crypto Attack Module (crack/offload engine)
+## @oalb-afk — BLE / Storage / Export
 
-This is new — it wasn't in the original planning sheet. It's the feature that makes this more than a Bruce reskin: capture a handshake or exposed-file target (from @AbdelrahmanShaalan's module) → try it locally if cheap, otherwise **offload to a companion app on a PC running hashcat/John** (the ESP32 has no PSRAM, it cannot brute-force anything serious on-device) → return the cracked result → display it (via @rayo's UI) → log it (via @oalb-afk's export).
+**Owns:** BLE discovery, SD mount/fallback, and structured CSV/JSON report export via [`src/modules/eye_of_ra/export/report_schema.h`](../src/modules/eye_of_ra/export/report_schema.h) and [`src/modules/eye_of_ra/export/report_writer.h`](../src/modules/eye_of_ra/export/report_writer.h) / `.cpp`.
 
-Needs an owner. Options on the table:
-- **@Omar Tarek**, since it's a new subsystem that needs its own integration care
-- **@AbdelrahmanShaalan**, since it's a natural extension of "what do we do with a captured handshake"
-- Split it: device-side state machine is whoever's lightest on hours, server-side (the actual hashcat/John wrapper, runs on a PC) could be a 6th-person-shaped task if one of you wants to own it solo
+- Audit Bruce's existing BLE scanning code and wire it cleanly into the Eye of Ra workflow (`T-09`)
+- Verify SD mount/unmount, `/EyeOfRa/reports` directory creation, capacity checks, and safe no-card fallback (`T-05`, `T-06`)
+- Maintain and extend `eye_of_ra::AuditRecord` (`appendRecordCsv()` + `writeRecordJson()`) so Wi-Fi, BLE, and cracked crypto results export cleanly to `/EyeOfRa/reports/` (`T-10`)
 
-**Not starting work on this until the team picks an owner** — flag it in the next sync.
+**Deliverable:** BLE device list + working CSV/JSON SD export that logs Wi-Fi, BLE, and crypto offload results without crashing when no SD card is inserted.
+
+---
+
+## @tamim khaled — QA / Security / Docs / CI
+
+**Owns:** CI ([`.github/workflows/build.yml`](../.github/workflows/build.yml)), QA test matrix ([`tests/TEST_MATRIX.md`](../tests/TEST_MATRIX.md)), companion unit tests ([`companion/test_server.py`](../companion/test_server.py)), licensing ([`LICENSE`](../LICENSE), [`NOTICE.md`](../NOTICE.md)), and exhibition docs ([`docs/EXHIBITION_CHECKLIST.md`](./EXHIBITION_CHECKLIST.md)).
+
+- **License audit is live, not hypothetical.** We're AGPL-3.0 (inherited from Bruce). Confirm [`NOTICE.md`](../NOTICE.md), [`LICENSE`](../LICENSE), and [`THIRD_PARTY.md`](../THIRD_PARTY.md) stay accurate before any public demo/release (`T-16`).
+- Maintain the lean CI pipeline (`compile` for `CYD-2432S028` + `companion-tests` for `companion/`) — don't let it balloon back to Bruce's full 8-board matrix (`T-14`).
+- Keep [`tests/TEST_MATRIX.md`](../tests/TEST_MATRIX.md) (`T-01` – `T-16`) honest: compiling is not passing; every `P0` requires real `CYD-2432S028` hardware evidence.
+- Enforce the first-launch `"Authorized Lab Use Only"` warning gate (`T-03`) and rehearse the booth demo flow in [`docs/EXHIBITION_CHECKLIST.md`](./EXHIBITION_CHECKLIST.md).
+
+**Deliverable:** green CI, real hardware test evidence across `T-01` – `T-16`, verified AGPL-3.0 licensing, and a rehearsed exhibition demo.
+
+---
+
+## Crypto Attack & PC Companion Offload (Shared Subsystem)
+
+Starter code is already scaffolded and unit-tested so any owner can wire it straight into the UI and Wi-Fi flow:
+- **ESP32 Device Client:** [`src/modules/eye_of_ra/crypto_attack/crypto_offload.h`](../src/modules/eye_of_ra/crypto_attack/crypto_offload.h) / `.cpp` (`OffloadClient::checkHealth`, `submitJob`, `pollJob`)
+- **PC Offload Server:** [`companion/server.py`](../companion/server.py), [`companion/test_server.py`](../companion/test_server.py), [`companion/sample_wordlist.txt`](../companion/sample_wordlist.txt) — zero-dependency Python 3 server speaking `/health` and `/api/v1/jobs` (with `sha256`/`md5` wordlist verification out of the box and optional `hashcat` hook for `wpa2` `.hc22000` files)
+- **End-to-End Flow:** capture target (`@AbdelrahmanShaalan`) → offload to PC (`crypto_offload.h` ↔ `companion/server.py`) → display result (`@rayo`) → log to SD (`@oalb-afk`) → verify (`@tamim khaled` via `T-11` / `T-12`)
+
+Confirm final day-to-day ownership between `@Omar Tarek` and `@AbdelrahmanShaalan` in the next team sync.

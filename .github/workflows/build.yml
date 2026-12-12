@@ -1,4 +1,4 @@
-name: Build (CYD-2432S028)
+name: Build & Test (Eye of Ra — CYD-2432S028)
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -43,3 +43,17 @@ jobs:
           path: Bruce-*.bin
           retention-days: 14
           if-no-files-found: error
+
+  companion-tests:
+    name: Companion Offload Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Run Companion Unit Tests
+        run: python -m unittest discover -s companion -v

@@ -1,14 +1,10 @@
-//@IncursioHack
 {
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Build + Public Download",
+            "label": "PlatformIO: Build CYD-2432S028",
             "type": "shell",
-            "command": "python3",
-            "args": [
-                "${workspaceFolder}/.vscode/build_public_download.py"
-            ],
+            "command": "pio run -e CYD-2432S028",
             "presentation": {
                 "reveal": "always",
                 "panel": "dedicated"
@@ -16,6 +12,51 @@
             "problemMatcher": [],
             "group": {
                 "kind": "build",
+                "isDefault": true
+            }
+        },
+        {
+            "label": "PlatformIO: Upload CYD-2432S028",
+            "type": "shell",
+            "command": "pio run -e CYD-2432S028 -t upload",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": [],
+            "group": "build"
+        },
+        {
+            "label": "PlatformIO: Serial Monitor",
+            "type": "shell",
+            "command": "pio device monitor -b 115200",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Companion: Run Offload Server",
+            "type": "shell",
+            "command": "python companion/server.py",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Companion: Run Unit Tests",
+            "type": "shell",
+            "command": "python -m unittest discover -s companion -v",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": [],
+            "group": {
+                "kind": "test",
                 "isDefault": true
             }
         }
