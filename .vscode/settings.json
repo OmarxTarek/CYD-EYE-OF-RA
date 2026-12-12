@@ -89,12 +89,7 @@
     "files.trimTrailingWhitespace": true,
     "files.insertFinalNewline": true,
 
-    "githubPullRequests.ignoredPullRequestBranches": [
-        "main"
-    ],
-
     "cmake.ignoreCMakeListsMissing": true,
-    "cmake.sourceDirectory": "C:/Projetos/Bruce/lib/M5GFX",
 
     "[cpp]": {
         "editor.defaultFormatter": "ms-vscode.cpptools",
@@ -104,6 +99,6 @@
         "editor.codeActionsOnSave": {
             "source.organizeImports": "explicit"
         },
-        "editor.formatOnType": true,
-    },
+        "editor.formatOnType": true
+    }
 }
