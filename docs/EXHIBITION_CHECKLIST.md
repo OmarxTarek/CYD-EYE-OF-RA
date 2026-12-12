@@ -2,7 +2,7 @@
 
 Complete day-one setup guide, teammate starter file map, Phase 1 3D enclosure checklist, and live booth demonstration runbook for **Eye of Ra (`CYD-2432S028`)** at the **AXIS College Exhibition**.
 
-> **Authorized Lab Scope Rule:** Every demonstration at the AXIS College Exhibition runs strictly against the team's own isolated lab access point, team-owned BLE test beacons, and synthetic lab hashes from [`companion/sample_wordlist.txt`](../companion/sample_wordlist.txt). Never scan, target, or disrupt attendee or campus networks.
+> **Authorized Lab Scope Rule:** Every demonstration at the AXIS College Exhibition runs strictly against the team's own isolated lab access point, team-owned BLE test beacons, and synthetic lab telemetry payloads sent to [`companion/server.py`](../companion/server.py). Never scan, target, or disrupt attendee or campus networks.
 
 ---
 
@@ -85,7 +85,7 @@ Full dimensions, clearances, slicer settings, and wiring steps live in **[`docs/
 - [ ] **Firmware Frozen & Verified:** `main` CI green (both `compile` and `companion-tests`), all `P0` rows in [`tests/TEST_MATRIX.md`](../tests/TEST_MATRIX.md) marked `PASS` with real hardware evidence.
 - [ ] **Two Flashed Units (if available) + Spare microSD:** Primary assembled CYD unit + spare formatted FAT32 microSD card pre-verified with `/EyeOfRa/reports/`.
 - [ ] **Isolated Lab Network Ready:** Dedicated travel router / mobile hotspot configured as the team's authorized lab AP (SSID known only to the team, no internet bridge required).
-- [ ] **Companion Laptop Ready:** Laptop with Python 3, `companion/server.py`, and `companion/sample_wordlist.txt` tested over the isolated lab AP (firewall port `8765/tcp` allowed on the private lab profile).
+- [ ] **Companion Laptop Ready:** Laptop with Python 3 and [`companion/server.py`](../companion/server.py) tested over the isolated lab AP (firewall port `8765/tcp` allowed on the private lab profile).
 - [ ] **Power & Cables Packed:** Fully charged internal LiPo, USB-C charging cable (for TP4056), Micro-USB data cable (emergency reflash/serial), stylus for XPT2046 touch, paperclip (for rear `RESET`/`BOOT` pinholes), and multimeter.
 - [ ] **AGPL-3.0 Compliance Ready:** Repo URL, [`LICENSE`](../LICENSE), and [`NOTICE.md`](../NOTICE.md) ready to show judges/examiners when discussing upstream Bruce attribution.
 
@@ -95,11 +95,11 @@ Full dimensions, clearances, slicer settings, and wiring steps live in **[`docs/
 
 ### Setup Before Opening the Booth
 1. Power on the team's **isolated lab Wi-Fi AP** and connect the demo laptop to it. Note the laptop's lab IP (e.g., `192.168.4.10`).
-2. Start the companion offload server on the laptop and leave the terminal visible for judges:
+2. Start the companion REST job-queue mock server on the laptop and leave the terminal visible for judges:
    ```powershell
    python companion/server.py --host 0.0.0.0 --port 8765
    ```
-   Confirm the terminal prints the `"AUTHORIZED LAB USE ONLY"` banner and `http://<laptop-ip>:8765/health` returns `{"status": "ok", ...}`.
+   Confirm `http://<laptop-ip>:8765/health` returns `{"status": "ok", "service": "eye-of-ra-companion", "version": "0.1.0"}`.
 3. Flip the CYD top slide switch **ON** and verify battery charge, touch response, and microSD mount.
 
 ### Live Walkthrough for Judges & Visitors
@@ -111,10 +111,10 @@ Full dimensions, clearances, slicer settings, and wiring steps live in **[`docs/
 3. **Passive Recon — Wi-Fi Survey & BLE Discovery (90 s):**
    - Run a **passive Wi-Fi AP survey** highlighting the team's isolated lab AP (SSID, BSSID, channel, RSSI).
    - Run a **BLE scan** showing the team's nearby lab BLE test beacon(s) and explain how Eye of Ra builds modularly on top of Bruce while isolating custom code under `src/modules/eye_of_ra/`.
-4. **Hero Feature — ESP32 → PC Companion Crypto Offload (120 s):**
-   - Explain the engineering constraint: `CYD-2432S028` has 4 MB flash and **no PSRAM**, so serious cryptographic cracking cannot run on-device.
-   - Submit a controlled lab target (e.g., SHA-256 of `"eyeofra2026"` from the lab capture handoff) from the CYD over the isolated lab Wi-Fi to `POST /api/v1/jobs` on the laptop's `companion/server.py`.
-   - Show the live request arriving in the laptop terminal (`QUEUED` → `RUNNING` → `CRACKED`) and the CYD polling `GET /api/v1/jobs/<job_id>` to display the recovered lab credential on the 2.8" screen.
+4. **Hero Feature — ESP32 → PC Companion REST Offload Pipeline (120 s):**
+   - Explain the engineering constraint: `CYD-2432S028` has 4 MB flash and **no PSRAM**, so heavy cryptographic/analysis workloads are designed to be offloaded off-device over a clean REST contract.
+   - Submit a synthetic lab job payload from the CYD over the isolated lab Wi-Fi to `POST /api/v1/jobs` on the laptop's [`companion/server.py`](../companion/server.py) mock job-queue server.
+   - Show the live request arriving on the laptop (`202 QUEUED`), verify job persistence via `GET /api/v1/jobs`, and show the CYD polling `GET /api/v1/jobs/<job_id>` (`200 QUEUED`) to confirm round-trip telemetry on the 2.8" screen.
 5. **Structured SD Audit Export (60 s):**
    - Save the session finding using `report_writer.h` (`appendRecordCsv()` + `writeRecordJson()`).
    - Optionally open `/EyeOfRa/reports/audit_log.csv` (or the exported JSON report) on the demo laptop to show clean, machine-readable audit evidence.

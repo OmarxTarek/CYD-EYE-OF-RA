@@ -82,7 +82,7 @@ Bruce already ships Wi-Fi tooling — audit what's there before writing anything
 
 Starter code is already scaffolded and unit-tested so any owner can wire it straight into the UI and Wi-Fi flow:
 - **ESP32 Device Client:** [`src/modules/eye_of_ra/crypto_attack/crypto_offload.h`](../src/modules/eye_of_ra/crypto_attack/crypto_offload.h) / `.cpp` (`OffloadClient::checkHealth`, `submitJob`, `pollJob`)
-- **PC Offload Server:** [`companion/server.py`](../companion/server.py), [`companion/test_server.py`](../companion/test_server.py), [`companion/sample_wordlist.txt`](../companion/sample_wordlist.txt) — zero-dependency Python 3 server speaking `/health` and `/api/v1/jobs` (with `sha256`/`md5` wordlist verification out of the box and optional `hashcat` hook for `wpa2` `.hc22000` files)
-- **End-to-End Flow:** capture target (`@AbdelrahmanShaalan`) → offload to PC (`crypto_offload.h` ↔ `companion/server.py`) → display result (`@rayo`) → log to SD (`@oalb-afk`) → verify (`@tamim khaled` via `T-11` / `T-12`)
+- **PC Companion REST Job-Queue Mock Server:** [`companion/server.py`](../companion/server.py), [`companion/test_server.py`](../companion/test_server.py), [`companion/README.md`](../companion/README.md) — zero-dependency Python 3 `ThreadingHTTPServer` mock harness speaking `/health` (`200`), `POST /api/v1/jobs` (`202 QUEUED`), `GET /api/v1/jobs` (`200`), and `GET /api/v1/jobs/<job_id>` (`200 QUEUED`) for ESP32 HTTP client integration testing
+- **End-to-End Flow:** capture target (`@AbdelrahmanShaalan`) → queue job to PC (`crypto_offload.h` ↔ `companion/server.py`) → display job status (`@rayo`) → log to SD (`@oalb-afk`) → verify (`@tamim khaled` via `T-11` / `T-12`)
 
 Confirm final day-to-day ownership between `@Omar Tarek` and `@AbdelrahmanShaalan` in the next team sync.

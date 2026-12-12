@@ -33,7 +33,7 @@ pio run -e CYD-2432S028
 # 3. Run PC companion unit tests (Python 3 stdlib only)
 python -m unittest discover -s companion -v
 
-# 4. Run PC companion crypto offload server (authorized lab only)
+# 4. Run PC companion REST job-queue mock server (authorized lab only)
 python companion/server.py
 ```
 
@@ -57,7 +57,7 @@ VS Code users can accept the recommended extensions in [`.vscode/extensions.json
   - [`src/modules/eye_of_ra/ui/lab_notice.h`](./src/modules/eye_of_ra/ui/lab_notice.h) / `.cpp` — authorized-lab startup warning gate & About screen
   - [`src/modules/eye_of_ra/export/report_schema.h`](./src/modules/eye_of_ra/export/report_schema.h), [`report_writer.h`](./src/modules/eye_of_ra/export/report_writer.h) / `.cpp` — safe SD CSV/JSON audit report export
   - [`src/modules/eye_of_ra/crypto_attack/crypto_offload.h`](./src/modules/eye_of_ra/crypto_attack/crypto_offload.h) / `.cpp` — HTTP offload client speaking the companion JSON API
-- Our PC crypto offload server lives in [`companion/`](./companion/README.md) ([`server.py`](./companion/server.py), [`test_server.py`](./companion/test_server.py), [`sample_wordlist.txt`](./companion/sample_wordlist.txt)).
+- Our PC REST job-queue & telemetry mock server lives in [`companion/`](./companion/README.md) ([`server.py`](./companion/server.py), [`test_server.py`](./companion/test_server.py)) for ESP32 `OffloadClient` integration testing (`POST /api/v1/jobs` → `202 QUEUED`, `GET /api/v1/jobs/<id>` → `200 QUEUED`).
 - Anything we change in an upstream file should be small, intentional, and justified in the PR template ([`.github/pull_request_template.md`](./.github/pull_request_template.md)).
 
 ## Contributing (Branch Workflow)

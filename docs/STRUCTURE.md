@@ -51,11 +51,10 @@ CYD-EYE-OF-RA/
 ├── embedded_resources/                  # Web interface assets embedded into firmware at build time
 ├── sd_files/                            # Optional SD card assets (themes, portals, IR/Wi-Fi files)
 │
-├── companion/                           # ★ Zero-dependency Python 3 PC offload server (not compiled for ESP32)
+├── companion/                           # ★ Zero-dependency Python 3 REST job-queue mock server (not compiled for ESP32)
 │   ├── README.md                        # Quickstart, curl/PowerShell examples & JSON API contract
-│   ├── server.py                        # ThreadingHTTPServer (/health, /api/v1/jobs)
-│   ├── test_server.py                   # unittest suite for companion API & worker states
-│   └── sample_wordlist.txt              # Safe lab demo wordlist (eyeofra2026, axis-exhibition, ...)
+│   ├── server.py                        # ThreadingHTTPServer (/health, /api/v1/jobs -> QUEUED mock store)
+│   └── test_server.py                   # unittest suite for companion REST API & validation
 │
 ├── tests/
 │   └── TEST_MATRIX.md                   # T-01..T-16 QA & physical CYD-2432S028 test matrix
