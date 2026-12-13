@@ -1,20 +1,20 @@
 # Project Structure — Eye of Ra (`CYD-2432S028`)
 
-Quick map so everyone on the team knows **where each feature lives**, **which starter files to build on**, and **where to put new code**.  
+Quick map so everyone on the team knows **where each feature lives** and **where to put new code**.  
 For role descriptions and deliverables, see [`docs/ROLES.md`](./ROLES.md). For day-one setup and booth demo steps, see [`docs/EXHIBITION_CHECKLIST.md`](./EXHIBITION_CHECKLIST.md).
 
 ---
 
 ## 1. Where Do I Work? (Teammate Map)
 
-| Teammate | Role | Starter Files (Eye of Ra / Companion) | Primary Folders & Upstream Integration Points |
+| Teammate | Role | Team Workspace Folder (New Code) | Primary Folders & Upstream Integration Points |
 | :--- | :--- | :--- | :--- |
-| **@Omar Tarek** | Lead / Integration | [`src/modules/eye_of_ra/eye_of_ra.h`](../src/modules/eye_of_ra/eye_of_ra.h) | `platformio.ini`, `boards/CYD-2432S028/`, `src/main.cpp`, `src/core/main_menu.*` |
-| **@rayo (Rayan)** | Hardware / UI | [`src/modules/eye_of_ra/ui/lab_notice.h`](../src/modules/eye_of_ra/ui/lab_notice.h), [`lab_notice.cpp`](../src/modules/eye_of_ra/ui/lab_notice.cpp) | `boards/CYD-2432S028/interface.cpp`, `src/hal/inputs/touch.*`, `src/core/display.*`, `src/core/theme.*`, `src/core/main_menu.*`, `src/core/menu_items/`, `docs/hardware/case_phase1/` |
-| **@AbdelrahmanShaalan** | Wi-Fi + Capture Handoff | [`src/modules/eye_of_ra/crypto_attack/crypto_offload.h`](../src/modules/eye_of_ra/crypto_attack/crypto_offload.h), [`crypto_offload.cpp`](../src/modules/eye_of_ra/crypto_attack/crypto_offload.cpp), [`companion/server.py`](../companion/server.py) | `src/modules/wifi/` (`ap_info.*`, `sniffer.*`, `wifi_atks.*`, etc.), `src/core/menu_items/WifiMenu.*` |
-| **@oalb-afk** | BLE / Storage / Export | [`src/modules/eye_of_ra/export/report_schema.h`](../src/modules/eye_of_ra/export/report_schema.h), [`report_writer.h`](../src/modules/eye_of_ra/export/report_writer.h), [`report_writer.cpp`](../src/modules/eye_of_ra/export/report_writer.cpp) | `src/modules/ble/`, `src/core/menu_items/BleMenu.*`, `src/core/sd_functions.*`, `src/core/settings.*` |
-| **@tamim khaled** | QA / Security / Docs / CI | [`tests/TEST_MATRIX.md`](../tests/TEST_MATRIX.md), [`docs/EXHIBITION_CHECKLIST.md`](./EXHIBITION_CHECKLIST.md), [`companion/test_server.py`](../companion/test_server.py) | [`.github/workflows/build.yml`](../.github/workflows/build.yml), `docs/`, [`NOTICE.md`](../NOTICE.md), [`LICENSE`](../LICENSE) |
-| **Crypto Attack (Shared)** | Device + PC Offload | Device side: [`src/modules/eye_of_ra/crypto_attack/`](../src/modules/eye_of_ra/README.md) · PC side: [`companion/`](../companion/README.md) | Shared JSON API (`/health`, `/api/v1/jobs`, `/api/v1/jobs/<job_id>`) |
+| **@Omar Tarek** | Lead / Integration | [`src/modules/eye_of_ra/`](../src/modules/eye_of_ra/README.md) | `platformio.ini`, `boards/CYD-2432S028/`, `src/main.cpp`, `src/core/main_menu.*` |
+| **@rayo (Rayan)** | Hardware / UI | `src/modules/eye_of_ra/ui/` | `boards/CYD-2432S028/interface.cpp`, `src/hal/inputs/touch.*`, `src/core/display.*`, `src/core/theme.*`, `src/core/main_menu.*`, `src/core/menu_items/`, `docs/hardware/case_phase1/` |
+| **@AbdelrahmanShaalan** | Wi-Fi + Capture Handoff | `src/modules/eye_of_ra/crypto_attack/`, [`companion/`](../companion/README.md) | `src/modules/wifi/` (`ap_info.*`, `sniffer.*`, `wifi_atks.*`, etc.), `src/core/menu_items/WifiMenu.*` |
+| **@oalb-afk** | BLE / Storage / Export | `src/modules/eye_of_ra/export/` | `src/modules/ble/`, `src/core/menu_items/BleMenu.*`, `src/core/sd_functions.*`, `src/core/settings.*` |
+| **@tamim khaled** | QA / Security / Docs / CI | [`tests/TEST_MATRIX.md`](../tests/TEST_MATRIX.md), [`docs/EXHIBITION_CHECKLIST.md`](./EXHIBITION_CHECKLIST.md) | [`.github/workflows/build.yml`](../.github/workflows/build.yml), `docs/`, [`NOTICE.md`](../NOTICE.md), [`LICENSE`](../LICENSE) |
+| **Crypto Attack (Shared)** | Device + PC Offload | Device side: `src/modules/eye_of_ra/crypto_attack/` · PC side: [`companion/`](../companion/README.md) | Device-to-PC offload API |
 
 ---
 
@@ -36,12 +36,11 @@ CYD-EYE-OF-RA/
 │   │   └── menu_items/                  # Menu definitions (WifiMenu, BleMenu, ConfigMenu, ...)
 │   ├── hal/                             # Hardware abstraction (touch, buttons, brightness, power)
 │   └── modules/
-│       ├── eye_of_ra/                   # ★ NEW Eye of Ra modular C++ layer
-│       │   ├── README.md                # Usage snippets for UI, Export, and Crypto Offload
-│       │   ├── eye_of_ra.h              # Project name, version, board ID, SD folder constants
-│       │   ├── ui/                      # lab_notice.h / .cpp (authorized-lab gate & About screen)
-│       │   ├── export/                  # report_schema.h, report_writer.h / .cpp (CSV & JSON export)
-│       │   └── crypto_attack/           # crypto_offload.h / .cpp (HTTP offload client)
+│       ├── eye_of_ra/                   # ★ NEW Eye of Ra modular C++ layer (team builds here)
+│       │   ├── README.md                # Subfolder guide & build rules
+│       │   ├── ui/                      # Custom Eye of Ra screens, branding & lab notice
+│       │   ├── export/                  # Unified SD CSV/JSON report schema & writer
+│       │   └── crypto_attack/           # Device-side crypto capture handoff & offload client
 │       ├── wifi/                        # Upstream Bruce Wi-Fi survey, sniffer, attacks
 │       ├── ble/                         # Upstream Bruce BLE scanning & tools
 │       └── ...                          # Other upstream Bruce modules (ir, rf, rfid, nfc, etc.)
@@ -51,10 +50,8 @@ CYD-EYE-OF-RA/
 ├── embedded_resources/                  # Web interface assets embedded into firmware at build time
 ├── sd_files/                            # Optional SD card assets (themes, portals, IR/Wi-Fi files)
 │
-├── companion/                           # ★ Zero-dependency Python 3 REST job-queue mock server (not compiled for ESP32)
-│   ├── README.md                        # Quickstart, curl/PowerShell examples & JSON API contract
-│   ├── server.py                        # ThreadingHTTPServer (/health, /api/v1/jobs -> QUEUED mock store)
-│   └── test_server.py                   # unittest suite for companion REST API & validation
+├── companion/                           # ★ PC-side companion app workspace (not compiled for ESP32)
+│   └── README.md                        # Companion folder overview
 │
 ├── tests/
 │   └── TEST_MATRIX.md                   # T-01..T-16 QA & physical CYD-2432S028 test matrix
@@ -62,16 +59,16 @@ CYD-EYE-OF-RA/
 ├── docs/
 │   ├── STRUCTURE.md                     # This file
 │   ├── ROLES.md                         # Team roles & ownership
-│   ├── EXHIBITION_CHECKLIST.md          # Onboarding, starter map & AXIS exhibition demo runbook
+│   ├── EXHIBITION_CHECKLIST.md          # Onboarding, team folder map & AXIS exhibition demo runbook
 │   ├── hardware/
 │   │   ├── case_phase1/                 # Phase 1 3-piece STL/CAD enclosure + PRINT_GUIDE.md
 │   │   └── enclosure/                   # Earlier 2-piece enclosure STLs
 │   └── archive/
 │       └── 2026-12-05-esp-idf-draft-spec.md  # Archived pre-Bruce ESP-IDF draft spec
 │
-├── .vscode/                             # Clean editor settings, PlatformIO/Companion tasks & extension list
+├── .vscode/                             # Clean editor settings, PlatformIO tasks & extension list
 ├── .github/
-│   ├── workflows/build.yml              # CI: CYD-2432S028 firmware compile + companion unit tests
+│   ├── workflows/build.yml              # CI: CYD-2432S028 firmware compile
 │   ├── pull_request_template.md         # Eye of Ra PR checklist
 │   └── ISSUE_TEMPLATE/                  # Eye of Ra bug report & feature request templates
 ├── NOTICE.md                            # Upstream Bruce attribution & pinned commit
@@ -95,9 +92,9 @@ CYD-EYE-OF-RA/
 
 ---
 
-## 4. Build & Test Commands
+## 4. Build Commands
 
-Initialize submodules first (required after a fresh clone or submodule update), then build firmware and run companion unit tests:
+Initialize submodules first (required after a fresh clone or submodule update), then build the firmware:
 
 ```bash
 # 1. Populate lib/ submodules
@@ -105,12 +102,6 @@ git submodule update --init --recursive
 
 # 2. Build firmware (CYD-2432S028 is default_envs in platformio.ini)
 pio run -e CYD-2432S028
-
-# 3. Run PC companion unit tests
-python -m unittest discover -s companion -v
-
-# 4. Run PC companion server locally (port 8765)
-python companion/server.py
 ```
 
 For hardware print/assembly instructions, see [`docs/hardware/case_phase1/PRINT_GUIDE.md`](./hardware/case_phase1/PRINT_GUIDE.md).
