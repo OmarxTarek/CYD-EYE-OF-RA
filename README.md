@@ -1,14 +1,16 @@
 # EYE OF RA
 
-A modular ESP32 CYD 2.8-inch cybersecurity firmware developed as a university project for the **AXIS College Exhibition**, built on top of **[Bruce](https://github.com/pr3y/Bruce)** — featuring Wi-Fi survey & capture handoff, Bluetooth discovery, PC-offloaded cryptographic analysis, structured SD report export, and a custom 3D-printed handheld enclosure.
+A modular ESP32 CYD 2.8-inch cybersecurity firmware developed as a university semester project for the **AXIS College Exhibition**, built on top of **[Bruce](https://github.com/pr3y/Bruce)** — trimmed specifically to features that work natively on bare **`CYD-2432S028`** hardware (Wi-Fi recon, BLE discovery, **3-CYD Encrypted Link & Passive Sniffer/Decryptor Lab**, structured microSD logging, and a custom 3D-printed handheld enclosure).
 
-This firmware is **not a clean-room project**: it is based on, and contains substantial code from, the Bruce firmware project. See [`NOTICE.md`](./NOTICE.md) for the exact upstream commit and attribution, and [`UPSTREAM_README.md`](./UPSTREAM_README.md) for Bruce's own original documentation (install instructions, supported hardware, flashing, etc. — all of that still applies here).
+This firmware is **not a clean-room project**: it is based on, and contains substantial code from, the Bruce firmware project. See [`NOTICE.md`](./NOTICE.md) for the exact upstream commit and attribution, and [`UPSTREAM_README.md`](./UPSTREAM_README.md) for Bruce's own original documentation.
 
 > **Scope boundary:** test only networks and devices you own or have explicit written permission to test. No real-world disruptive demonstrations.
 
-## Why Bruce as a Base
+## Scope & Hardware Focus (`CYD-2432S028` Only)
 
-Bruce is a mature, actively maintained ESP32 offensive-security firmware that already supports our exact board (`CYD-2432S028`), and already ships Wi-Fi tooling, BLE, PlatformIO build tooling, and a UI framework. Reinventing all of that from scratch wasn't worth it for a semester project — our value-add is the modular Eye of Ra layer ([`src/modules/eye_of_ra/`](./src/modules/eye_of_ra/README.md)), our PC companion app ([`companion/`](./companion/README.md)), our custom 3D-printed enclosure ([`docs/hardware/case_phase1/PRINT_GUIDE.md`](./docs/hardware/case_phase1/PRINT_GUIDE.md)), and rigorous QA/documentation.
+To keep our semester scope focused and ensure **every menu item works on real hardware without extra modules**:
+- **Enabled native features:** Wi-Fi survey/spectrum/IDS, BLE discovery, microSD file/report export, Settings/Touch calibration, and our original **3-CYD Encrypted Link & Passive Sniffer/Decryptor Lab** ([`docs/CRYPTO_LINK_SPEC.md`](./docs/CRYPTO_LINK_SPEC.md)).
+- **Hidden external-hardware menus (`-DEYE_OF_RA_LEAN_MENU=1` + `-DDISABLE_INTERPRETER=1` in `boards/CYD-2432S028/CYD-2432S028.ini`):** NFC/RFID, Sub-GHz RF, NRF24, LoRa, FM, IR, Ethernet, GPS, Wire Tools, and QuickJS scripts are disabled from `CYD-2432S028` so judges never hit dead hardware menus and our team has generous 4 MB flash headroom.
 
 ## License
 
@@ -31,24 +33,24 @@ git submodule update --init --recursive
 pio run -e CYD-2432S028
 ```
 
-VS Code users can accept the recommended extensions in [`.vscode/extensions.json`](./.vscode/extensions.json) and run preconfigured build/flash/companion tasks from [`.vscode/tasks.json`](./.vscode/tasks.json).
+VS Code users can open `CYD-EYE-OF-RA` directly, accept recommended extensions from [`.vscode/extensions.json`](./.vscode/extensions.json), and run build/flash tasks from [`.vscode/tasks.json`](./.vscode/tasks.json).
 
 ## Documentation & Project Map
 
+- **3-CYD Encrypted Link & Sniffer wire-format spec:** [`docs/CRYPTO_LINK_SPEC.md`](./docs/CRYPTO_LINK_SPEC.md)
 - **Folder map ("where does my code go?"):** [`docs/STRUCTURE.md`](./docs/STRUCTURE.md)
-- **Team roles & ownership:** [`docs/ROLES.md`](./docs/ROLES.md)
+- **Team roles & reduced semester scope:** [`docs/ROLES.md`](./docs/ROLES.md)
 - **Team onboarding & AXIS College Exhibition runbook:** [`docs/EXHIBITION_CHECKLIST.md`](./docs/EXHIBITION_CHECKLIST.md)
 - **QA & hardware test matrix (`T-01` – `T-16`):** [`tests/TEST_MATRIX.md`](./tests/TEST_MATRIX.md)
 - **Phase 1 3D enclosure print & assembly guide:** [`docs/hardware/case_phase1/PRINT_GUIDE.md`](./docs/hardware/case_phase1/PRINT_GUIDE.md)
 - **Eye of Ra module workspace:** [`src/modules/eye_of_ra/README.md`](./src/modules/eye_of_ra/README.md)
-- **PC companion workspace:** [`companion/README.md`](./companion/README.md)
+- **Optional PC companion workspace (stretch goal):** [`companion/README.md`](./companion/README.md)
 
 ## What's Ours vs. Upstream
 
 - Everything under `boards/`, `lib/`, `src/core/`, `src/hal/`, upstream `src/modules/*`, `include/`, and build tooling (`platformio.ini`, `build.py`, etc.) is vendored from Bruce at the commit recorded in [`NOTICE.md`](./NOTICE.md).
 - Our own new firmware work goes in [`src/modules/eye_of_ra/`](./src/modules/eye_of_ra/README.md) (`ui/`, `export/`, `crypto_attack/`).
-- Our PC-side companion application goes in [`companion/`](./companion/README.md) (outside `src/` so PlatformIO won't try to compile PC code for ESP32).
-- Anything we change in an upstream file should be small, intentional, and justified in the PR template ([`.github/pull_request_template.md`](./.github/pull_request_template.md)).
+- Small, intentional upstream edits (`src/core/main_menu.h`, `src/core/main_menu.cpp`, `boards/CYD-2432S028/CYD-2432S028.ini`, `platformio.ini`) are guarded by `#if !defined(EYE_OF_RA_LEAN_MENU)` and documented in PRs ([`.github/pull_request_template.md`](./.github/pull_request_template.md)).
 
 ## Contributing (Branch Workflow)
 

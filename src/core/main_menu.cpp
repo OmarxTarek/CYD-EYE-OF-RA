@@ -7,6 +7,7 @@ MainMenu::MainMenu() {
     _menuItems = {
         &wifiMenu,
         &bleMenu,
+#if !defined(EYE_OF_RA_LEAN_MENU)
         &rfMenu,
         &nrf24Menu,
 #if !defined(LITE_VERSION)
@@ -21,13 +22,14 @@ MainMenu::MainMenu() {
 #endif
         &gpsMenu,
         &rfidMenu,
+#endif
         &fileMenu,
 #if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER)
         &scriptsMenu,
 #endif
         &clockMenu,
         &othersMenu,
-#if !defined(LITE_VERSION)
+#if !defined(LITE_VERSION) && !defined(EYE_OF_RA_LEAN_MENU)
         &wireToolsMenu,
 #endif
         &configMenu,
