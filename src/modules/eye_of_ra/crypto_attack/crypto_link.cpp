@@ -13,6 +13,7 @@
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include "modules/eye_of_ra/ui/crypto_link_view.h"
 #include "modules/eye_of_ra/ui/lab_notice.h"
+#include "modules/eye_of_ra/ui/sniffer_view.h"
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_random.h>
@@ -183,11 +184,10 @@ void teardownRadio(bool turnOffIfIdle = true) {
 
 bool initEspNowOnActiveChannel(bool registerTxPeer) {
     cleanlyStopWebUiForWiFiFeature();
-    teardownRadio(false);
     if (!prepareRadioMemory()) { return false; }
 
     ensureWifiPlatform();
-    if (!WiFi.mode(WIFI_STA)) { return false; }
+    teardownRadio(false);
     WiFi.disconnect(false, false);
     delay(60);
     gRadioStarted = true;
@@ -823,9 +823,8 @@ void runCyd2ReceiverRx() {
 }
 
 void runCyd3PassiveSniffer() {
-    // Check SD mount BEFORE starting promiscuous Wi-Fi to avoid SPI/DMA contention on empty slots
-    if (!sdcardMounted) { setupSdCard(); }
-
+    runCyd3SnifferView(gActiveChannel);
+    if (false) { // Legacy stack-allocated implementation superseded by heap-backed runCyd3SnifferView()
     if (!initPromiscuousSnifferOnActiveChannel()) {
         displayError("Promiscuous init failed", true);
         teardownRadio();
@@ -1025,6 +1024,7 @@ void runCyd3PassiveSniffer() {
     touchZoneOutsideFooterEnabled = prevTouchZone;
 #endif
     teardownRadio();
+    }
 }
 
 void runCryptoLinkMenu() {
