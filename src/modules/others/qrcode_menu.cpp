@@ -57,27 +57,28 @@ void pix_qrcode() {
     String data0 = "0014BR.GOV.BCB.PIX01" + key_length + key;
 
     String pix_code = "00020126" + String(data0.length()) + data0 + "52040000530398654" + amount_length +
-                      amount + "5802BR5909Bruce PIX6014Rio de Janeiro62070503***6304";
+                      amount + "5802BR5909EyeOfRa  6014Rio de Janeiro62070503***6304";
     String crc = calculate_crc(pix_code);
 
     return qrcode_display(pix_code + crc);
 }
 
 void qrcode_menu() {
-
-    std::vector<Option> options;
+    std::vector<Option> qrOpts;
 
     // Add QR codes from the config
     for (const auto &entry : bruceConfig.qrCodes) {
-        options.push_back({entry.menuName.c_str(), lambdaHelper(qrcode_display, entry.content)});
+        qrOpts.push_back({entry.menuName.c_str(), lambdaHelper(qrcode_display, entry.content)});
     }
 
-    options.push_back({"PIX", pix_qrcode});
-    options.push_back({"Custom", custom_qrcode_menu});
-    addOptionToMainMenu();
+#if !defined(EYE_OF_RA_LEAN_MENU)
+    qrOpts.push_back({"PIX", pix_qrcode});
+#endif
+    qrOpts.push_back({"Custom", custom_qrcode_menu});
+    qrOpts.push_back({"Main Menu", backToMenu});
 
-    loopOptions(options);
-    options.clear();
+    loopOptions(qrOpts, MENU_TYPE_SUBMENU, "QRCodes");
+    qrOpts.clear();
 }
 
 void custom_qrcode_menu() {
