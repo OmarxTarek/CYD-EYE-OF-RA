@@ -53,6 +53,7 @@ void WifiMenu::optionsMenu() {
     returnToMenu = false;
     options.clear();
     options.push_back({"3-CYD Crypto Link", eye_of_ra::runCryptoLinkMenu});
+    options.push_back({"Passive AP Survey", passiveAPSurvey});
     options.push_back({"Wi-Fi Survey (Lab)", eye_of_ra::runWifiSurveyLab});
     // Note: WiFi features will cleanly stop WebUI automatically when they start
     // User can navigate menu normally even with WebUI active

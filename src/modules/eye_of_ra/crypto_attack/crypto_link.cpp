@@ -2,7 +2,10 @@
 
 #include "core/display.h"
 #include "core/mykeyboard.h"
+#include "core/radio_mem.h"
 #include "core/utils.h"
+#include "core/wifi/wifi_common.h"
+#include "modules/ble/ble_common.h"
 #include "modules/eye_of_ra/export/sniffer_logger.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include "modules/eye_of_ra/ui/lab_notice.h"
@@ -26,16 +29,36 @@ constexpr uint8_t kWeakXorKey[4] = {0x5A, 0xA5, 0x3C, 0xC3};
 String gLabPassphrase = "EYE-OF-RA-LAB-2026";
 String gTxMessage = "Hello from CYD1";
 uint16_t gTxSeq = 1;
+uint8_t gActiveChannel = kCryptoChannel;
 
 QueueHandle_t gRxQueue = nullptr;
 volatile int gLastTxStatus = -1; // -1=none, 0=ok, 1=fail
 volatile uint32_t gIsrCapturedCount = 0;
+volatile uint32_t gNonLabIgnoredCount = 0;
 
 uint16_t readLe16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
 
 void writeLe16(uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)(v & 0xFF);
     p[1] = (uint8_t)((v >> 8) & 0xFF);
+}
+
+uint8_t nextFallbackChannel(uint8_t ch) {
+    if (ch == 6) return 1;
+    if (ch == 1) return 11;
+    return 6;
+}
+
+void enqueueCapturedFrameSafe(const CapturedFrame &frame) {
+    if (!gRxQueue) { return; }
+    if (xPortInIsrContext()) {
+        BaseType_t woken = pdFALSE;
+        if (xQueueSendFromISR(gRxQueue, &frame, &woken) == pdTRUE && woken) {
+            portYIELD_FROM_ISR();
+        }
+    } else {
+        xQueueSend(gRxQueue, &frame, 0);
+    }
 }
 
 void onEspNowSend(const esp_now_send_info_t *, esp_now_send_status_t status) {
@@ -45,21 +68,25 @@ void onEspNowSend(const esp_now_send_info_t *, esp_now_send_status_t status) {
 void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
     if (!gRxQueue || !info || !data || len < (int)(kEyeRaHeaderSize + kEyeRaTagSize + 1)) { return; }
     if (len > (int)kEyeRaMaxFrameSize) { return; }
-    if (readLe16(data) != kEyeRaMagic || data[2] != kEyeRaVersion) { return; }
+    if (readLe16(data) != kEyeRaMagic || data[2] != kEyeRaVersion || data[3] > 2) { return; }
+
+    const uint16_t ctLen = readLe16(data + 20);
+    if (ctLen < 1 || ctLen > kEyeRaMaxCiphertext ||
+        len < (int)(kEyeRaHeaderSize + ctLen + kEyeRaTagSize)) {
+        return;
+    }
 
     CapturedFrame frame{};
     frame.timestampMs = millis();
     if (info->src_addr) { memcpy(frame.senderMac, info->src_addr, 6); }
     if (info->rx_ctrl) { frame.rssi = (int8_t)info->rx_ctrl->rssi; }
-    frame.rawLen = (uint16_t)len;
-    memcpy(frame.raw, data, len);
+    frame.rawLen = (uint16_t)(kEyeRaHeaderSize + ctLen + kEyeRaTagSize);
+    memcpy(frame.raw, data, frame.rawLen);
 
-    BaseType_t woken = pdFALSE;
-    xQueueSendFromISR(gRxQueue, &frame, &woken);
-    if (woken) { portYIELD_FROM_ISR(); }
+    enqueueCapturedFrameSafe(frame);
 }
 
-// Strict ISR-safe 802.11 promiscuous filter for CYD #3:
+// Strict ISR/task-safe 802.11 promiscuous filter for CYD #3:
 // Accepts ONLY ESP-NOW vendor-action frames (subtype 0xD0, cat 0x7F, OUI 18:FE:34)
 // containing EYE_RA_MAGIC (0x5241) and version 0x01. Zero third-party traffic is captured.
 void IRAM_ATTR snifferPromiscuousCb(void *buf, wifi_promiscuous_pkt_type_t type) {
@@ -67,23 +94,41 @@ void IRAM_ATTR snifferPromiscuousCb(void *buf, wifi_promiscuous_pkt_type_t type)
 
     const wifi_promiscuous_pkt_t *pkt = static_cast<const wifi_promiscuous_pkt_t *>(buf);
     const uint8_t *p = pkt->payload;
-    const int len = pkt->rx_ctrl.sig_len;
+    const int sigLen = pkt->rx_ctrl.sig_len;
+    // ESP32 appends 4-byte 802.11 FCS to WIFI_PKT_MGMT sig_len.
+    if (sigLen <= 4) {
+        gNonLabIgnoredCount = gNonLabIgnoredCount + 1;
+        return;
+    }
+    const int mpduLen = sigLen - 4;
 
     // Minimum 802.11 mgmt header (24) + category/OUI (4) + EyeRaFrame min (39)
-    if (len < 67) { return; }
-    // 802.11 Action frame: type=0 (mgmt), subtype=0xD -> byte 0 == 0xD0
-    if ((p[0] & 0xFC) != 0xD0) { return; }
+    if (mpduLen < 67 || (p[0] & 0xFC) != 0xD0) {
+        gNonLabIgnoredCount = gNonLabIgnoredCount + 1;
+        return;
+    }
+
+    const int macHdrLen = ((p[1] & 0x80) != 0) ? 28 : 24;
+    if (mpduLen < macHdrLen + 4 + (int)(kEyeRaHeaderSize + kEyeRaTagSize + 1)) {
+        gNonLabIgnoredCount = gNonLabIgnoredCount + 1;
+        return;
+    }
+
     // Action category 0x7F (Vendor-Specific) + Espressif OUI 18:FE:34
-    if (p[24] != 0x7F || p[25] != 0x18 || p[26] != 0xFE || p[27] != 0x34) { return; }
+    if (p[macHdrLen] != 0x7F || p[macHdrLen + 1] != 0x18 || p[macHdrLen + 2] != 0xFE ||
+        p[macHdrLen + 3] != 0x34) {
+        gNonLabIgnoredCount = gNonLabIgnoredCount + 1;
+        return;
+    }
 
     // Scan vendor-action body for EYE_RA_MAGIC (0x41, 0x52) + version (0x01)
-    const int scanLimit = len - (int)(kEyeRaHeaderSize + kEyeRaTagSize + 1);
-    for (int off = 28; off <= scanLimit; ++off) {
+    const int scanLimit = mpduLen - (int)(kEyeRaHeaderSize + kEyeRaTagSize + 1);
+    for (int off = macHdrLen + 4; off <= scanLimit; ++off) {
         if (p[off] == 0x41 && p[off + 1] == 0x52 && p[off + 2] == kEyeRaVersion) {
             const uint8_t suite = p[off + 3];
             const uint16_t cLen = (uint16_t)p[off + 20] | ((uint16_t)p[off + 21] << 8);
             const int frameLen = (int)(kEyeRaHeaderSize + cLen + kEyeRaTagSize);
-            if (suite <= 2 && cLen >= 1 && cLen <= kEyeRaMaxCiphertext && off + frameLen <= len) {
+            if (suite <= 2 && cLen >= 1 && cLen <= kEyeRaMaxCiphertext && off + frameLen <= mpduLen) {
                 CapturedFrame cf{};
                 cf.timestampMs = millis();
                 memcpy(cf.senderMac, p + 10, 6); // 802.11 addr2 = Source MAC
@@ -92,63 +137,83 @@ void IRAM_ATTR snifferPromiscuousCb(void *buf, wifi_promiscuous_pkt_type_t type)
                 memcpy(cf.raw, p + off, frameLen);
                 gIsrCapturedCount = gIsrCapturedCount + 1;
 
-                BaseType_t woken = pdFALSE;
-                xQueueSendFromISR(gRxQueue, &cf, &woken);
-                if (woken) { portYIELD_FROM_ISR(); }
+                enqueueCapturedFrameSafe(cf);
                 return;
             }
         }
     }
+
+    gNonLabIgnoredCount = gNonLabIgnoredCount + 1;
 }
 
-void teardownRadio() {
+bool prepareRadioMemory() {
+    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
+        stopBLEStack();
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return radioHasMemForWifi();
+}
+
+void teardownRadio(bool turnOffIfIdle = true) {
     esp_wifi_set_promiscuous(false);
     esp_wifi_set_promiscuous_rx_cb(nullptr);
+    esp_now_unregister_send_cb();
+    esp_now_unregister_recv_cb();
     esp_now_deinit();
     if (gRxQueue) {
         vQueueDelete(gRxQueue);
         gRxQueue = nullptr;
     }
+    if (turnOffIfIdle && !wifiConnected) { wifiDisconnect(); }
 }
 
-bool initEspNowOnChannel6(bool registerTxPeer) {
-    teardownRadio();
-    WiFi.disconnect(true, true);
+bool initEspNowOnActiveChannel(bool registerTxPeer) {
+    teardownRadio(false);
+    if (!prepareRadioMemory()) { return false; }
+
+    ensureWifiPlatform();
+    WiFi.disconnect(false, false);
     WiFi.mode(WIFI_STA);
     delay(40);
+    esp_wifi_set_ps(WIFI_PS_NONE);
     esp_wifi_set_promiscuous(true);
-    esp_wifi_set_channel(kCryptoChannel, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_channel(gActiveChannel, WIFI_SECOND_CHAN_NONE);
     esp_wifi_set_promiscuous(false);
 
     if (esp_now_init() != ESP_OK) { return false; }
 
     if (registerTxPeer) {
         esp_now_register_send_cb(onEspNowSend);
+        if (esp_now_is_peer_exist(kBroadcastMac)) { esp_now_del_peer(kBroadcastMac); }
         esp_now_peer_info_t peer{};
         memcpy(peer.peer_addr, kBroadcastMac, 6);
-        peer.channel = kCryptoChannel;
+        peer.channel = 0; // Follow STA interface channel pinned above
+        peer.ifidx = WIFI_IF_STA;
         peer.encrypt = false;
-        if (!esp_now_is_peer_exist(kBroadcastMac)) {
-            if (esp_now_add_peer(&peer) != ESP_OK) { return false; }
-        }
+        if (esp_now_add_peer(&peer) != ESP_OK) { return false; }
     } else {
-        gRxQueue = xQueueCreate(8, sizeof(CapturedFrame));
+        gRxQueue = xQueueCreate(12, sizeof(CapturedFrame));
         if (!gRxQueue) { return false; }
         esp_now_register_recv_cb(onEspNowRecv);
     }
     return true;
 }
 
-bool initPromiscuousSnifferOnChannel6() {
-    teardownRadio();
+bool initPromiscuousSnifferOnActiveChannel() {
+    teardownRadio(false);
+    if (!prepareRadioMemory()) { return false; }
+
     gIsrCapturedCount = 0;
-    gRxQueue = xQueueCreate(12, sizeof(CapturedFrame));
+    gNonLabIgnoredCount = 0;
+    gRxQueue = xQueueCreate(16, sizeof(CapturedFrame));
     if (!gRxQueue) { return false; }
 
-    WiFi.disconnect(true, true);
+    ensureWifiPlatform();
+    WiFi.disconnect(false, false);
     WiFi.mode(WIFI_STA);
     delay(40);
-    esp_wifi_set_channel(kCryptoChannel, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    esp_wifi_set_channel(gActiveChannel, WIFI_SECOND_CHAN_NONE);
 
     wifi_promiscuous_filter_t filt{};
     filt.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT;
@@ -207,6 +272,10 @@ void drawKvLine(int x, int y, const char *key, const String &val, uint16_t valCo
     tft.setTextColor(valColor, bruceConfig.bgColor);
     tft.setCursor(x + 42, y);
     tft.print(clipped);
+}
+
+bool isKeyboardInputAccepted(const String &edited) {
+    return !edited.isEmpty() && edited != "\x1B";
 }
 
 } // namespace
@@ -419,7 +488,7 @@ DecryptStatus decryptEyeRaPacket(
 }
 
 void runCyd1SenderTx() {
-    if (!initEspNowOnChannel6(true)) {
+    if (!initEspNowOnActiveChannel(true)) {
         displayError("ESP-NOW TX init failed", true);
         teardownRadio();
         return;
@@ -432,13 +501,12 @@ void runCyd1SenderTx() {
     bool tamper = false;
     uint32_t sentCount = 0;
     String lastHex = "-";
-    String lastStat = "READY (CH 6)";
+    String lastStat = "READY (CH " + String(gActiveChannel) + ")";
 
     const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 6;
     const int innerW = tftWidth - 2 * innerX;
     const int btnRow1Y = tftHeight - 62;
     const int btnRow2Y = tftHeight - 32;
-    const int halfW = (innerW - 6) / 2;
     const int thirdW = (innerW - 12) / 3;
 
     auto redraw = [&]() {
@@ -450,10 +518,13 @@ void runCyd1SenderTx() {
         tft.fillRect(innerX, hdrY, innerW, 18, 0x18C0);
         tft.setTextSize(FP);
         tft.setTextColor(bruceConfig.priColor, 0x18C0);
-        tft.drawCentreString("CYD #1 // SENDER (TX) CH 6", tftWidth / 2, hdrY + 5, 1);
+        String hdrTitle = "CYD #1 // SENDER (TX) CH " + String(gActiveChannel);
+        tft.drawCentreString(hdrTitle, tftWidth / 2, hdrY + 5, 1);
 
         const int maxC = (innerW - 46) / LW;
-        drawKvLine(innerX + 4, hdrY + 24, "MODE:", String(cipherSuiteToString(suite)), bruceConfig.priColor, maxC);
+        drawKvLine(
+            innerX + 4, hdrY + 24, "MODE:", String(cipherSuiteToString(suite)), bruceConfig.priColor, maxC
+        );
         drawKvLine(
             innerX + 4,
             hdrY + 38,
@@ -473,34 +544,52 @@ void runCyd1SenderTx() {
             maxC
         );
 
-        ActionButton btns[5] = {
-            {innerX,                 btnRow1Y, halfW,  24, "SEND NOW", true },
-            {innerX + halfW + 6,     btnRow1Y, halfW,  24, "SUITE",    false},
-            {innerX,                 btnRow2Y, thirdW, 24, "EDIT MSG", false},
-            {innerX + thirdW + 6,    btnRow2Y, thirdW, 24, "TAMPER",   false},
-            {innerX + 2 * (thirdW + 6), btnRow2Y, thirdW, 24, "EXIT",  false},
+        ActionButton btns[6] = {
+            {innerX,                    btnRow1Y, thirdW, 24, "SEND 1x",  true },
+            {innerX + thirdW + 6,       btnRow1Y, thirdW, 24, "BURST 5x", false},
+            {innerX + 2 * (thirdW + 6), btnRow1Y, thirdW, 24, "SUITE",    false},
+            {innerX,                    btnRow2Y, thirdW, 24, "EDIT MSG", false},
+            {innerX + thirdW + 6,       btnRow2Y, thirdW, 24, "TAMPER",   tamper},
+            {innerX + 2 * (thirdW + 6), btnRow2Y, thirdW, 24, "EXIT",     false},
         };
-        drawActionButtons(btns, 5);
+        drawActionButtons(btns, 6);
     };
 
-    auto doSend = [&]() {
+    auto sendSingle = [&](const String &msgText) -> bool {
+        esp_wifi_set_channel(gActiveChannel, WIFI_SECOND_CHAN_NONE);
         uint8_t wire[kEyeRaMaxFrameSize];
-        const size_t wireLen = buildEyeRaFrame(suite, 1, gTxSeq, gTxMessage, key32, tamper, wire);
+        const size_t wireLen = buildEyeRaFrame(suite, 1, gTxSeq, msgText, key32, tamper, wire);
         if (wireLen == 0) {
             lastStat = "ENCRYPT ERR";
-            redraw();
-            return;
+            return false;
         }
         gLastTxStatus = -1;
         const esp_err_t rc = esp_now_send(kBroadcastMac, wire, wireLen);
         if (rc == ESP_OK) {
+            const uint32_t t0 = millis();
+            while (gLastTxStatus < 0 && (millis() - t0) < 60) { delay(2); }
             ++sentCount;
             lastHex = bytesToHex(wire + kEyeRaHeaderSize, wireLen - kEyeRaHeaderSize - kEyeRaTagSize, 16);
             lastStat = "SENT #" + String(gTxSeq);
             ++gTxSeq;
-        } else {
-            lastStat = "TX ERR " + String((int)rc);
+            return true;
         }
+        lastStat = "TX ERR " + String((int)rc);
+        return false;
+    };
+
+    auto doSend = [&]() {
+        sendSingle(gTxMessage);
+        redraw();
+    };
+
+    auto doBurst = [&]() {
+        uint8_t okCount = 0;
+        for (uint8_t i = 1; i <= 5; ++i) {
+            if (sendSingle(gTxMessage + " [" + String(i) + "/5]")) { ++okCount; }
+            delay(110);
+        }
+        lastStat = "BURST " + String(okCount) + "/5 (#" + String(gTxSeq - 1) + ")";
         redraw();
     };
 
@@ -509,9 +598,10 @@ void runCyd1SenderTx() {
     touchPoint.pressed = false;
     check(AnyKeyPress);
 
-    ActionButton btns[5] = {
-        {innerX,                    btnRow1Y, halfW,  24, "SEND NOW", true },
-        {innerX + halfW + 6,        btnRow1Y, halfW,  24, "SUITE",    false},
+    ActionButton btns[6] = {
+        {innerX,                    btnRow1Y, thirdW, 24, "SEND 1x",  true },
+        {innerX + thirdW + 6,       btnRow1Y, thirdW, 24, "BURST 5x", false},
+        {innerX + 2 * (thirdW + 6), btnRow1Y, thirdW, 24, "SUITE",    false},
         {innerX,                    btnRow2Y, thirdW, 24, "EDIT MSG", false},
         {innerX + thirdW + 6,       btnRow2Y, thirdW, 24, "TAMPER",   false},
         {innerX + 2 * (thirdW + 6), btnRow2Y, thirdW, 24, "EXIT",     false},
@@ -519,21 +609,23 @@ void runCyd1SenderTx() {
 
     while (true) {
         if (touchPoint.pressed) {
-            const int hit = hitTestButtons(btns, 5, touchPoint.x, touchPoint.y);
+            const int hit = hitTestButtons(btns, 6, touchPoint.x, touchPoint.y);
             touchPoint.pressed = false;
             if (hit == 0) {
                 doSend();
             } else if (hit == 1) {
+                doBurst();
+            } else if (hit == 2) {
                 suite = static_cast<CipherSuite>((static_cast<uint8_t>(suite) + 1) % 3);
                 redraw();
-            } else if (hit == 2) {
-                const String edited = keyboard(gTxMessage, 80, "Lab TX Message:");
-                if (!edited.isEmpty()) { gTxMessage = edited; }
-                redraw();
             } else if (hit == 3) {
-                tamper = !tamper;
+                const String edited = keyboard(gTxMessage, 80, "Lab TX Message:");
+                if (isKeyboardInputAccepted(edited)) { gTxMessage = edited; }
                 redraw();
             } else if (hit == 4) {
+                tamper = !tamper;
+                redraw();
+            } else if (hit == 5) {
                 break;
             }
         }
@@ -554,7 +646,7 @@ void runCyd1SenderTx() {
 }
 
 void runCyd2ReceiverRx() {
-    if (!initEspNowOnChannel6(false)) {
+    if (!initEspNowOnActiveChannel(false)) {
         displayError("ESP-NOW RX init failed", true);
         teardownRadio();
         return;
@@ -565,17 +657,31 @@ void runCyd2ReceiverRx() {
 
     bool pskEnabled = true;
     uint32_t rxCount = 0;
-    String lastMac = "Waiting on CH 6...";
+    String lastMac = "Waiting on CH " + String(gActiveChannel) + "...";
     String lastSuite = "-";
     String lastTag = "-";
     String lastHex = "-";
     String lastMsg = "-";
     DecryptStatus lastDecStat = DecryptStatus::kOk;
+    bool hasCachedPkt = false;
+    EyeRaPacket cachedPkt{};
+    CapturedFrame cachedMeta{};
 
     const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 6;
     const int innerW = tftWidth - 2 * innerX;
     const int btnY = tftHeight - 32;
     const int thirdW = (innerW - 12) / 3;
+
+    auto applyRxDecode = [&](const CapturedFrame &meta, const EyeRaPacket &pkt) {
+        String pt;
+        bool tagOk = false;
+        lastDecStat = decryptEyeRaPacket(pkt, key32, pskEnabled, pt, tagOk);
+        lastMac = formatMacAddress(meta.senderMac) + " #" + String(pkt.msgSeq);
+        lastSuite = String(cipherSuiteToString(pkt.suite)) + " (" + String(meta.rssi) + "dBm)";
+        lastTag = decryptStatusToString(lastDecStat);
+        lastHex = bytesToHex(pkt.ciphertext, pkt.ciphertextLen, 16);
+        lastMsg = (lastDecStat == DecryptStatus::kOk) ? pt : String("[") + lastTag + "]";
+    };
 
     auto redraw = [&]() {
         drawMainBorder(true);
@@ -586,7 +692,8 @@ void runCyd2ReceiverRx() {
         tft.fillRect(innerX, hdrY, innerW, 18, 0x18C0);
         tft.setTextSize(FP);
         tft.setTextColor(bruceConfig.priColor, 0x18C0);
-        tft.drawCentreString("CYD #2 // RECEIVER (RX) CH 6", tftWidth / 2, hdrY + 5, 1);
+        String hdrTitle = "CYD #2 // RECEIVER (RX) CH " + String(gActiveChannel);
+        tft.drawCentreString(hdrTitle, tftWidth / 2, hdrY + 5, 1);
 
         const int maxC = (innerW - 46) / LW;
         drawKvLine(
@@ -635,14 +742,10 @@ void runCyd2ReceiverRx() {
             EyeRaPacket pkt;
             if (parseEyeRaFrame(cf.raw, cf.rawLen, pkt)) {
                 ++rxCount;
-                String pt;
-                bool tagOk = false;
-                lastDecStat = decryptEyeRaPacket(pkt, key32, pskEnabled, pt, tagOk);
-                lastMac = formatMacAddress(cf.senderMac) + " #" + String(pkt.msgSeq);
-                lastSuite = String(cipherSuiteToString(pkt.suite)) + " (" + String(cf.rssi) + "dBm)";
-                lastTag = decryptStatusToString(lastDecStat);
-                lastHex = bytesToHex(pkt.ciphertext, pkt.ciphertextLen, 16);
-                lastMsg = (lastDecStat == DecryptStatus::kOk) ? pt : String("[") + lastTag + "]";
+                cachedMeta = cf;
+                cachedPkt = pkt;
+                hasCachedPkt = true;
+                applyRxDecode(cachedMeta, cachedPkt);
                 redraw();
             }
         }
@@ -652,12 +755,14 @@ void runCyd2ReceiverRx() {
             touchPoint.pressed = false;
             if (hit == 0) {
                 pskEnabled = !pskEnabled;
+                if (hasCachedPkt) { applyRxDecode(cachedMeta, cachedPkt); }
                 redraw();
             } else if (hit == 1) {
                 const String edited = keyboard(gLabPassphrase, 48, "Lab PSK Passphrase:");
-                if (!edited.isEmpty()) {
+                if (isKeyboardInputAccepted(edited)) {
                     gLabPassphrase = edited;
                     derivePskKey(gLabPassphrase, key32);
+                    if (hasCachedPkt) { applyRxDecode(cachedMeta, cachedPkt); }
                 }
                 redraw();
             } else if (hit == 2) {
@@ -666,6 +771,7 @@ void runCyd2ReceiverRx() {
         }
         if (check(SelPress) || check(NextPress)) {
             pskEnabled = !pskEnabled;
+            if (hasCachedPkt) { applyRxDecode(cachedMeta, cachedPkt); }
             redraw();
         }
         if (check(EscPress)) { break; }
@@ -676,7 +782,7 @@ void runCyd2ReceiverRx() {
 }
 
 void runCyd3PassiveSniffer() {
-    if (!initPromiscuousSnifferOnChannel6()) {
+    if (!initPromiscuousSnifferOnActiveChannel()) {
         displayError("Promiscuous init failed", true);
         teardownRadio();
         return;
@@ -689,17 +795,48 @@ void runCyd3PassiveSniffer() {
     bool pskEnabled = false;
     uint32_t capturedCount = 0;
     uint32_t sdLoggedCount = 0;
-    String lastMac = "Listening 0x5241 CH6...";
+    String lastMac = "Listening 0x5241 CH" + String(gActiveChannel) + "...";
     String lastSuite = "-";
     String lastTag = "-";
     String lastHex = "-";
     String lastMsg = "-";
     DecryptStatus lastDecStat = DecryptStatus::kLockedNoKey;
+    bool hasCachedPkt = false;
+    EyeRaPacket cachedPkt{};
+    CapturedFrame cachedMeta{};
 
     const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 6;
     const int innerW = tftWidth - 2 * innerX;
     const int btnY = tftHeight - 32;
     const int thirdW = (innerW - 12) / 3;
+
+    auto evaluateAndOptionallyLog = [&](const CapturedFrame &meta, const EyeRaPacket &pkt, bool logToSd) {
+        String pt;
+        bool tagOk = false;
+        lastDecStat = decryptEyeRaPacket(pkt, key32, pskEnabled, pt, tagOk);
+
+        const String macStr = formatMacAddress(meta.senderMac);
+        const String fullHex = bytesToHex(pkt.ciphertext, pkt.ciphertextLen, kEyeRaMaxCiphertext);
+        lastMac = macStr + " #" + String(pkt.msgSeq);
+        lastSuite = String(cipherSuiteToString(pkt.suite)) + " (" + String(meta.rssi) + "dBm)";
+        lastTag = decryptStatusToString(lastDecStat);
+        lastHex = fullHex.substring(0, 32);
+        lastMsg = (lastDecStat == DecryptStatus::kOk) ? pt : String("[") + lastTag + "]";
+
+        if (logToSd && sdcardMounted) {
+            SnifferLogEntry entry;
+            entry.timestampMs = meta.timestampMs;
+            entry.senderMac = macStr;
+            entry.senderId = pkt.senderId;
+            entry.seq = pkt.msgSeq;
+            entry.suite = pkt.suite;
+            entry.cipherHex = fullHex;
+            entry.tagValid = tagOk;
+            entry.decryptedText = (lastDecStat == DecryptStatus::kOk) ? pt : "";
+            String savedJson;
+            if (logSnifferCaptureToSd(entry, savedJson)) { ++sdLoggedCount; }
+        }
+    };
 
     auto redraw = [&]() {
         drawMainBorder(true);
@@ -710,12 +847,13 @@ void runCyd3PassiveSniffer() {
         tft.fillRect(innerX, hdrY, innerW, 18, 0x18C0);
         tft.setTextSize(FP);
         tft.setTextColor(bruceConfig.priColor, 0x18C0);
-        tft.drawCentreString("CYD #3 // SNIFFER + DECRYPTOR", tftWidth / 2, hdrY + 5, 1);
+        String hdrTitle = "CYD #3 // 0x5241 SNIFFER CH " + String(gActiveChannel);
+        tft.drawCentreString(hdrTitle, tftWidth / 2, hdrY + 5, 1);
 
         const int maxC = (innerW - 46) / LW;
-        String stats = "CAP:" + String(capturedCount) + " SD:" +
-                       (sdcardMounted ? String(sdLoggedCount) : String("NO-SD")) +
-                       (pskEnabled ? " [KEY:ON]" : " [KEY:OFF]");
+        String stats = "RA:" + String(capturedCount) + " IGN:" + String(gNonLabIgnoredCount) +
+                       " SD:" + (sdcardMounted ? String(sdLoggedCount) : String("NO")) +
+                       (pskEnabled ? " KEY:ON" : " KEY:OFF");
         drawKvLine(innerX + 4, hdrY + 24, "STAT:", stats, bruceConfig.priColor, maxC);
         drawKvLine(innerX + 4, hdrY + 38, "SRC :", lastMac, kColorYellowSoft, maxC);
         drawKvLine(innerX + 4, hdrY + 52, "SUIT:", lastSuite, bruceConfig.secColor, maxC);
@@ -749,39 +887,35 @@ void runCyd3PassiveSniffer() {
         {innerX + 2 * (thirdW + 6), btnY, thirdW, 24, "EXIT",     false},
     };
 
+    uint32_t lastIgnoredRefresh = 0;
+    uint32_t shownIgnored = 0;
     CapturedFrame cf{};
+
     while (true) {
         if (gRxQueue && xQueueReceive(gRxQueue, &cf, 0) == pdTRUE) {
             EyeRaPacket pkt;
             if (parseEyeRaFrame(cf.raw, cf.rawLen, pkt)) {
                 ++capturedCount;
-                String pt;
-                bool tagOk = false;
-                lastDecStat = decryptEyeRaPacket(pkt, key32, pskEnabled, pt, tagOk);
-
-                const String macStr = formatMacAddress(cf.senderMac);
-                const String fullHex = bytesToHex(pkt.ciphertext, pkt.ciphertextLen, kEyeRaMaxCiphertext);
-                lastMac = macStr + " #" + String(pkt.msgSeq);
-                lastSuite = String(cipherSuiteToString(pkt.suite)) + " (" + String(cf.rssi) + "dBm)";
-                lastTag = decryptStatusToString(lastDecStat);
-                lastHex = fullHex.substring(0, 32);
-                lastMsg = (lastDecStat == DecryptStatus::kOk) ? pt : String("[") + lastTag + "]";
-
-                if (sdcardMounted) {
-                    SnifferLogEntry entry;
-                    entry.timestampMs = cf.timestampMs;
-                    entry.senderMac = macStr;
-                    entry.senderId = pkt.senderId;
-                    entry.seq = pkt.msgSeq;
-                    entry.suite = pkt.suite;
-                    entry.cipherHex = fullHex;
-                    entry.tagValid = tagOk;
-                    entry.decryptedText = (lastDecStat == DecryptStatus::kOk) ? pt : "";
-                    String savedJson;
-                    if (logSnifferCaptureToSd(entry, savedJson)) { ++sdLoggedCount; }
-                }
+                cachedMeta = cf;
+                cachedPkt = pkt;
+                hasCachedPkt = true;
+                evaluateAndOptionallyLog(cachedMeta, cachedPkt, true);
+                shownIgnored = gNonLabIgnoredCount;
                 redraw();
             }
+        }
+
+        // Keep non-0x5241 ignored counter visibly ticking without flickering the whole panel.
+        if (millis() - lastIgnoredRefresh >= 800 && gNonLabIgnoredCount != shownIgnored) {
+            lastIgnoredRefresh = millis();
+            shownIgnored = gNonLabIgnoredCount;
+            const int hdrY = STATUS_BAR_HEIGHT + 4;
+            const int maxC = (innerW - 46) / LW;
+            tft.fillRect(innerX + 42, hdrY + 24, innerW - 46, LH * FP + 2, bruceConfig.bgColor);
+            String stats = "RA:" + String(capturedCount) + " IGN:" + String(shownIgnored) +
+                           " SD:" + (sdcardMounted ? String(sdLoggedCount) : String("NO")) +
+                           (pskEnabled ? " KEY:ON" : " KEY:OFF");
+            drawKvLine(innerX + 4, hdrY + 24, "STAT:", stats, bruceConfig.priColor, maxC);
         }
 
         if (touchPoint.pressed) {
@@ -789,12 +923,14 @@ void runCyd3PassiveSniffer() {
             touchPoint.pressed = false;
             if (hit == 0) {
                 pskEnabled = !pskEnabled;
+                if (hasCachedPkt) { evaluateAndOptionallyLog(cachedMeta, cachedPkt, pskEnabled); }
                 redraw();
             } else if (hit == 1) {
                 const String edited = keyboard(gLabPassphrase, 48, "Lab PSK Passphrase:");
-                if (!edited.isEmpty()) {
+                if (isKeyboardInputAccepted(edited)) {
                     gLabPassphrase = edited;
                     derivePskKey(gLabPassphrase, key32);
+                    if (hasCachedPkt) { evaluateAndOptionallyLog(cachedMeta, cachedPkt, pskEnabled); }
                 }
                 redraw();
             } else if (hit == 2) {
@@ -803,6 +939,15 @@ void runCyd3PassiveSniffer() {
         }
         if (check(SelPress) || check(NextPress)) {
             pskEnabled = !pskEnabled;
+            if (hasCachedPkt) { evaluateAndOptionallyLog(cachedMeta, cachedPkt, pskEnabled); }
+            redraw();
+        }
+        // PrevPress simulates a 1-bit tamper on the cached packet for instant T-12 GCM tag rejection demo.
+        if (check(PrevPress) && hasCachedPkt) {
+            EyeRaPacket tampered = cachedPkt;
+            tampered.flags |= kEyeRaFlagTamper;
+            tampered.ciphertext[0] ^= 0x01;
+            evaluateAndOptionallyLog(cachedMeta, tampered, false);
             redraw();
         }
         if (check(EscPress)) { break; }
@@ -815,14 +960,17 @@ void runCyd3PassiveSniffer() {
 void runCryptoLinkMenu() {
     if (!ensureAuthorizedLabNotice()) { return; }
     while (true) {
+        String chLabel = "Lab Channel: CH " + String(gActiveChannel);
         std::vector<Option> items = {
             {"CYD #1: Sender (TX)",     runCyd1SenderTx     },
             {"CYD #2: Receiver (RX)",   runCyd2ReceiverRx   },
             {"CYD #3: Passive Sniffer", runCyd3PassiveSniffer},
+            {chLabel.c_str(),
+             []() { gActiveChannel = nextFallbackChannel(gActiveChannel); }},
             {"Set Lab Passphrase",
              []() {
                  const String edited = keyboard(gLabPassphrase, 48, "Shared Lab PSK:");
-                 if (!edited.isEmpty()) { gLabPassphrase = edited; }
+                 if (isKeyboardInputAccepted(edited)) { gLabPassphrase = edited; }
              }},
             {"Back",                    []() {}             },
         };
