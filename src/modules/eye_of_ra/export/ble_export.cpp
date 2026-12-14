@@ -1,6 +1,7 @@
 #include "modules/eye_of_ra/export/ble_export.h"
 
 #include "core/display.h"
+#include "core/sd_functions.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include "modules/eye_of_ra/export/sd_storage.h"
 #include "modules/eye_of_ra/export/sniffer_logger.h"
@@ -115,7 +116,7 @@ bool writeBleJsonFile(const std::vector<BleScanDevice> &devices, uint32_t ts, St
 
 bool exportBleDevice(const BleScanDevice &device, String *outJsonPath) {
     if (outJsonPath != nullptr) { *outJsonPath = ""; }
-    if (!sdcardMounted || !hasMinimumFreeSpace()) { return false; }
+    if ((!sdcardMounted && !setupSdCard()) || !hasMinimumFreeSpace()) { return false; }
 
     const uint32_t ts = millis();
     if (!appendBleCsvRow(ts, device)) { return false; }
@@ -129,7 +130,7 @@ bool exportBleDevice(const BleScanDevice &device, String *outJsonPath) {
 
 size_t exportBleScanResults(const std::vector<BleScanDevice> &devices, String *outJsonPath) {
     if (outJsonPath != nullptr) { *outJsonPath = ""; }
-    if (!sdcardMounted || devices.empty() || !hasMinimumFreeSpace()) { return 0; }
+    if ((!sdcardMounted && !setupSdCard()) || devices.empty() || !hasMinimumFreeSpace()) { return 0; }
 
     const uint32_t ts = millis();
     size_t exported = 0;
@@ -146,7 +147,7 @@ size_t exportBleScanResults(const std::vector<BleScanDevice> &devices, String *o
 void showBleDeviceExportPrompt(const BleScanDevice &device) {
     std::vector<Option> promptOpts;
     promptOpts.emplace_back("Export to SD (CSV+JSON)", [&device]() {
-        if (!sdcardMounted) {
+        if (!sdcardMounted && !setupSdCard()) {
             displayWarning("No SD card mounted - export skipped", true);
             return;
         }
@@ -167,7 +168,7 @@ void handleExportBleBatch(const std::vector<BleScanDevice> &devices) {
         displayWarning("No BLE devices to export", true);
         return;
     }
-    if (!sdcardMounted) {
+    if (!sdcardMounted && !setupSdCard()) {
         displayWarning("No SD card mounted - export skipped", true);
         return;
     }

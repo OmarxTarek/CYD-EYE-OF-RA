@@ -52,8 +52,10 @@ void WifiMenu::optionsMenu() {
     returnToMenu = false;
     options.clear();
     options.push_back({"3-CYD Crypto Link", eye_of_ra::runCryptoLinkMenu});
-    options.push_back({"Passive AP Survey", passiveAPSurvey});
     options.push_back({"Wi-Fi Survey (Lab)", eye_of_ra::runWifiSurveyLab});
+#if !defined(EYE_OF_RA_LEAN_MENU)
+    options.push_back({"Passive AP Survey", passiveAPSurvey});
+#endif
     // Note: WiFi features will cleanly stop WebUI automatically when they start
     // User can navigate menu normally even with WebUI active
     if (!WiFi.isConnected() && !WiFi.AP.started()) {
@@ -75,11 +77,13 @@ void WifiMenu::optionsMenu() {
     options.push_back({"NetCut", [=]() { netcutMenu(); }});
     // options.push_back({"ReverseShell", [=]()       { ReverseShell(); }});
 #ifndef LITE_VERSION
+#if !defined(EYE_OF_RA_LEAN_MENU)
     options.push_back({"Listen TCP", listenTcpPort});
     options.push_back({"Client TCP", clientTCP});
     options.push_back({"SOCKS4 Proxy", []() { socks4Proxy(1080); }});
     options.push_back({"TelNET", telnet_setup});
     options.push_back({"SSH", lambdaHelper(ssh_setup, String(""))});
+#endif
     options.push_back({"Sniffer", sniffer_setup});
     options.push_back({"Channel Analyzer", channel_analyzer_setup});
 #if defined(CONFIG_IDF_TARGET_ESP32C5)
@@ -103,8 +107,10 @@ void WifiMenu::optionsMenu() {
                                ARPScanner{esp_netinterface};
                            }
                        }});
+#if !defined(EYE_OF_RA_LEAN_MENU)
     options.push_back({"Wireguard", wg_setup});
     options.push_back({"Responder", responder});
+#endif
 #if defined(EYE_OF_RA_LEAN_MENU)
     options.push_back({"RaGotchi", brucegotchi_start});
 #else
@@ -113,7 +119,9 @@ void WifiMenu::optionsMenu() {
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
     options.push_back({"WiFite", wifite_menu});
 #endif
+#if !defined(EYE_OF_RA_LEAN_MENU)
     options.push_back({"WiFi Pass Recovery", wifi_recover_menu});
+#endif
 #endif
 
     options.push_back({"Config", [this]() { configMenu(); }});

@@ -10,9 +10,9 @@ MainMenu::MainMenu() {
         &wifiMenu,
         &bleMenu,
         &fileMenu,
+#if !defined(EYE_OF_RA_LEAN_MENU)
         &othersMenu,
         &configMenu,
-#if !defined(EYE_OF_RA_LEAN_MENU)
         &rfMenu,
         &nrf24Menu,
 #if !defined(LITE_VERSION)
@@ -53,9 +53,10 @@ void MainMenu::begin(void) {
     options = {};
 
     bool gridStyle = bruceConfig.mainMenuStyle == MAIN_MENU_GRID;
+    bool splitDeckStyle = bruceConfig.mainMenuStyle == MAIN_MENU_SPLIT_DECK;
 
-    // Option::hover is a plain function pointer, so both renderers stay capture-less
-    // and the grid one resolves its own position from the item pointer it receives.
+    // Option::hover is a plain function pointer, so all renderers stay capture-less
+    // and resolve their own position from the item pointer they receive.
     bool (*renderItem)(void *menuItem, bool shouldRender) = [](void *menuItem, bool shouldRender) {
         if (!shouldRender) return false;
         drawMainBorder(false);
@@ -74,6 +75,12 @@ void MainMenu::begin(void) {
         renderItem = [](void *menuItem, bool shouldRender) {
             if (!shouldRender) return false;
             mainMenu.drawGrid(mainMenu.gridIndexOf(static_cast<MenuItemInterface *>(menuItem)));
+            return true;
+        };
+    } else if (splitDeckStyle) {
+        renderItem = [](void *menuItem, bool shouldRender) {
+            if (!shouldRender) return false;
+            mainMenu.drawSplitDeck(mainMenu.gridIndexOf(static_cast<MenuItemInterface *>(menuItem)));
             return true;
         };
     }
@@ -102,6 +109,10 @@ void MainMenu::begin(void) {
         _gridLastIndex = -1;
         _gridRedrawAll = true;
         mainMenuGridColumns = _grid.cols;
+    } else if (splitDeckStyle) {
+        _gridLastIndex = -1;
+        _gridRedrawAll = true;
+        mainMenuGridColumns = 1;
     } else {
         mainMenuGridColumns = 0;
     }
@@ -173,10 +184,12 @@ void MainMenu::buildGridLayout(int itemCount) {
     _grid.cellH = areaH / _grid.visibleRows; // fills whatever height is actually available
 
     _grid.labelSize = _grid.cellW >= 8 * LW * FM ? FM : FP;
-    // Everything the cell has left once the label and a thin margin are taken out
-    _grid.iconBox = _grid.cellH - LH * _grid.labelSize - 6;
-    if (_grid.iconBox > _grid.cellW - 4) _grid.iconBox = _grid.cellW - 4; // narrow cells cap it
-    if (_grid.iconBox < 12) _grid.iconBox = 12;
+    // Leave room for top index/OK header (12px) + bottom title & subtitle (28px on 2x2 quad)
+    const bool quadCards = (itemCount <= 4 && _grid.cellH >= 75);
+    _grid.iconBox = quadCards ? (_grid.cellH - LH * _grid.labelSize - LH * FP - 22)
+                              : (_grid.cellH - LH * _grid.labelSize - 6);
+    if (_grid.iconBox > _grid.cellW - 8) _grid.iconBox = _grid.cellW - 8; // narrow cells cap it
+    if (_grid.iconBox < 16) _grid.iconBox = 16;
 
     // Center whatever is left over so the grid doesn't hug the border
     _grid.x = areaX + (areaW - _grid.cols * _grid.cellW) / 2;
@@ -240,10 +253,53 @@ void MainMenu::drawGrid(int index) {
     _gridRedrawAll = false;
 }
 
-/*********************************************************************
-**  Function: drawGridCell
-**  Paints a single module cell, inverted when it is the selected one
-**********************************************************************/
+static uint16_t scaleRgb565(uint16_t c, uint8_t num, uint8_t den) {
+    uint16_t r = (((c >> 11) & 0x1F) * num) / den;
+    uint16_t g = (((c >> 5) & 0x3F) * num) / den;
+    uint16_t b = ((c & 0x1F) * num) / den;
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+static const char *commandQuadSubtitle(const String &label) {
+    if (label == "EOR") return "TOOLS * CFG * UI";
+    if (label == "WiFi") return "3-CYD * SNIFF * LAB";
+    if (label == "BLE") return "SCAN * SPAM * SUITE";
+    if (label == "Files") return "SD * EXPORT * WEB";
+    return "";
+}
+
+static const char *splitDeckTitle(const String &label) {
+    if (label == "EOR") return "EYE OF RA HUB";
+    if (label == "WiFi") return "WIFI & CRYPTO";
+    if (label == "BLE") return "BLUETOOTH LE";
+    if (label == "Files") return "FILES & WEBUI";
+    return label.c_str();
+}
+
+static void splitDeckSummary(const String &label, const char *out[3]) {
+    if (label == "EOR") {
+        out[0] = "UI, Color & Layout";
+        out[1] = "Config & QRCodes";
+        out[2] = "About & Lab Gate";
+    } else if (label == "WiFi") {
+        out[0] = "3-CYD Crypto Link";
+        out[1] = "PCAP Sniffer";
+        out[2] = "Survey & Attacks";
+    } else if (label == "BLE") {
+        out[0] = "BLE Discovery";
+        out[1] = "iBeacon & Spam";
+        out[2] = "BLE Suite & HID";
+    } else if (label == "Files") {
+        out[0] = "SD Check & Export";
+        out[1] = "SD / LittleFS";
+        out[2] = "WebUI & Connect";
+    } else {
+        out[0] = "Eye of Ra Module";
+        out[1] = "Tap to open";
+        out[2] = "";
+    }
+}
+
 void MainMenu::drawGridCell(int index, bool selected) {
     int row = index / _grid.cols - _gridScroll;
     int col = index % _grid.cols;
@@ -257,28 +313,257 @@ void MainMenu::drawGridCell(int index, bool selected) {
     options[index].w = _grid.cellW;
     options[index].h = _grid.cellH;
 
-    uint16_t bgColor = selected ? bruceConfig.priColor : 0x0840;
-    uint16_t fgColor = selected ? bruceConfig.bgColor : bruceConfig.priColor;
+    const bool quadCards = (_gridItemCount <= 4 && _grid.cellH >= 75);
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t sec = bruceConfig.secColor;
+    const uint16_t bg = bruceConfig.bgColor;
+    const uint16_t kCardBorder = scaleRgb565(pri, 3, 10);
 
-    tft.fillRect(x, y, _grid.cellW, _grid.cellH, bruceConfig.bgColor);
-    tft.fillRoundRect(x + 2, y + 2, _grid.cellW - 4, _grid.cellH - 4, 4, bgColor);
+    uint16_t cardBg = selected ? pri : bg;
+    uint16_t cardFg = selected ? bg : pri;
+
+    const int cx = x + 3;
+    const int cy = y + 3;
+    const int cw = _grid.cellW - 6;
+    const int ch = _grid.cellH - 6;
+
+    tft.fillRect(x, y, _grid.cellW, _grid.cellH, bg);
+    tft.fillRoundRect(cx, cy, cw, ch, 5, cardBg);
     if (!selected) {
-        tft.drawRoundRect(x + 2, y + 2, _grid.cellW - 4, _grid.cellH - 4, 4, bruceConfig.secColor);
+        tft.drawRoundRect(cx, cy, cw, ch, 5, kCardBorder);
+        // Subtle tactical corner ticks
+        tft.drawFastHLine(cx + 4, cy, 8, sec);
+        tft.drawFastHLine(cx + cw - 12, cy + ch - 1, 8, sec);
+    }
+
+    if (quadCards) {
+        // Top header row inside card: index number (01..04) on left, OK pill or dot on right
+        char idxBuf[6];
+        snprintf(idxBuf, sizeof(idxBuf), "%02d", index + 1);
+        tft.setTextSize(FP);
+        tft.setTextColor(selected ? bg : kCardBorder, cardBg);
+        tft.drawString(idxBuf, cx + 6, cy + 4, 1);
+
+        if (selected) {
+            const int pillW = 20;
+            const int pillH = 11;
+            const int pillX = cx + cw - pillW - 5;
+            const int pillY = cy + 3;
+            tft.fillRoundRect(pillX, pillY, pillW, pillH, 2, bg);
+            tft.setTextColor(pri, bg);
+            tft.drawCentreString("OK", pillX + pillW / 2, pillY + 2, 1);
+        } else {
+            tft.fillCircle(cx + cw - 9, cy + 8, 2, kCardBorder);
+        }
+
+        // Centered icon between top header and bottom title+subtitle
+        const int iconCenterYPos = cy + 14 + _grid.iconBox / 2;
+        MenuItemInterface *item = static_cast<MenuItemInterface *>(options[index].hoverPointer);
+        if (item) {
+            item->drawIconInBox(x + _grid.cellW / 2, iconCenterYPos, _grid.iconBox, cardFg, cardBg);
+        }
+
+        // Title + 3-word subtitle at bottom of card (auto-clipped to fit portrait or landscape)
+        const int subY = cy + ch - LH * FP - 4;
+        const int titleY = subY - LH * _grid.labelSize - 2;
+        int maxChars = (cw - 8) / (LW * _grid.labelSize);
+        tft.setTextSize(_grid.labelSize);
+        tft.setTextColor(cardFg, cardBg);
+        tft.drawCentreString(options[index].label.substring(0, maxChars), x + _grid.cellW / 2, titleY, 1);
+
+        const char *sub = commandQuadSubtitle(options[index].label);
+        if (sub[0] != '\0') {
+            String subStr(sub);
+            int maxSubChars = (cw - 6) / (LW * FP);
+            if ((int)subStr.length() > maxSubChars && maxSubChars > 3) {
+                subStr = subStr.substring(0, maxSubChars);
+            }
+            tft.setTextSize(FP);
+            tft.setTextColor(selected ? bg : sec, cardBg);
+            tft.drawCentreString(subStr, x + _grid.cellW / 2, subY, 1);
+        }
+        return;
     }
 
     MenuItemInterface *item = static_cast<MenuItemInterface *>(options[index].hoverPointer);
     if (item)
-        item->drawIconInBox(x + _grid.cellW / 2, y + 4 + _grid.iconBox / 2, _grid.iconBox - 4, fgColor, bgColor);
+        item->drawIconInBox(x + _grid.cellW / 2, y + 4 + _grid.iconBox / 2, _grid.iconBox - 4, cardFg, cardBg);
 
     int maxChars = (_grid.cellW - 8) / (LW * _grid.labelSize);
     tft.setTextSize(_grid.labelSize);
-    tft.setTextColor(fgColor, bgColor);
+    tft.setTextColor(cardFg, cardBg);
     tft.drawCentreString(
         options[index].label.substring(0, maxChars),
         x + _grid.cellW / 2,
         y + _grid.cellH - LH * _grid.labelSize - 5,
         1
     );
+}
+
+/*********************************************************************
+**  Function: drawSplitDeck
+**  Design B: Oracle Split-Deck (Left Rail + Live Hero Preview in
+**  Horizontal mode, Top Hero + Bottom Tabs in Vertical mode).
+**********************************************************************/
+void MainMenu::drawSplitDeck(int index) {
+    const int itemCount = static_cast<int>(options.size());
+    if (itemCount < 1) return;
+    if (index < 0 || index >= itemCount) index = 0;
+
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t sec = bruceConfig.secColor;
+    const uint16_t bg = bruceConfig.bgColor;
+    const uint16_t kBorder = scaleRgb565(pri, 3, 10);
+    const uint16_t kHeroBg = scaleRgb565(pri, 1, 14);
+
+    if (_gridRedrawAll || _gridRotation != bruceConfigPins.rotation) {
+        drawMainBorder(false);
+        _gridRotation = bruceConfigPins.rotation;
+    }
+
+    const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 4;
+    const int innerY = STATUS_BAR_HEIGHT - 1;
+    const int innerW = tftWidth - 2 * innerX;
+    const int innerH = tftHeight - innerY - BORDER_OFFSET_FROM_SCREEN_EDGE - 3;
+
+    // Clear working area cleanly
+    tft.fillRect(innerX, innerY, innerW, innerH, bg);
+
+    const bool portrait = (tftHeight > tftWidth);
+    const int gap = 4;
+
+    int railX, railY, railW, railH;
+    int heroX, heroY, heroW, heroH;
+
+    if (!portrait) {
+        // Horizontal: Left Rail + Right Hero Panel
+        railW = 108;
+        railX = innerX;
+        railY = innerY;
+        railH = innerH;
+
+        heroX = railX + railW + gap;
+        heroY = innerY;
+        heroW = innerW - railW - gap;
+        heroH = innerH;
+    } else {
+        // Vertical: Top Hero Panel + Bottom Module Tabs
+        heroX = innerX;
+        heroY = innerY;
+        heroW = innerW;
+        heroH = (innerH * 46) / 100;
+
+        railX = innerX;
+        railY = heroY + heroH + gap;
+        railW = innerW;
+        railH = innerH - heroH - gap;
+    }
+
+    // 1. Draw Module Tabs (direct tap-to-select)
+    const int tabGap = 3;
+    const int tabH = (railH - (itemCount - 1) * tabGap) / itemCount;
+    for (int i = 0; i < itemCount; ++i) {
+        const int ty = railY + i * (tabH + tabGap);
+        const bool isSel = (i == index);
+
+        options[i].x = railX;
+        options[i].y = ty;
+        options[i].w = railW;
+        options[i].h = tabH;
+
+        char codeBuf[6];
+        snprintf(codeBuf, sizeof(codeBuf), "%02d", i + 1);
+
+        if (isSel) {
+            tft.fillRoundRect(railX, ty, railW, tabH, 4, pri);
+            tft.setTextSize(FP);
+            tft.setTextColor(bg, pri);
+            tft.drawString(codeBuf, railX + 6, ty + (tabH - LH * FP) / 2, 1);
+
+            tft.setTextSize(FM);
+            tft.drawString(options[i].label, railX + 24, ty + (tabH - LH * FM) / 2, 1);
+            tft.drawRightString(">", railX + railW - 6, ty + (tabH - LH * FM) / 2, 1);
+        } else {
+            tft.fillRoundRect(railX, ty, railW, tabH, 4, bg);
+            tft.drawRoundRect(railX, ty, railW, tabH, 4, kBorder);
+
+            tft.setTextSize(FP);
+            tft.setTextColor(kBorder, bg);
+            tft.drawString(codeBuf, railX + 6, ty + (tabH - LH * FP) / 2, 1);
+
+            tft.setTextSize(FM);
+            tft.setTextColor(sec, bg);
+            tft.drawString(options[i].label, railX + 24, ty + (tabH - LH * FM) / 2, 1);
+        }
+    }
+
+    // 2. Draw Hero Preview Panel for Active Module
+    tft.fillRoundRect(heroX, heroY, heroW, heroH, 5, kHeroBg);
+    tft.drawRoundRect(heroX, heroY, heroW, heroH, 5, kBorder);
+
+    // Header row inside Hero Panel
+    tft.setTextSize(FP);
+    tft.setTextColor(pri, kHeroBg);
+    tft.drawString(splitDeckTitle(options[index].label), heroX + 7, heroY + 6, 1);
+    char cntBuf[10];
+    snprintf(cntBuf, sizeof(cntBuf), "%02d/%02d", index + 1, itemCount);
+    tft.setTextColor(sec, kHeroBg);
+    tft.drawRightString(cntBuf, heroX + heroW - 7, heroY + 6, 1);
+    tft.drawFastHLine(heroX + 6, heroY + 17, heroW - 12, kBorder);
+
+    // Module Icon + 3-line summary
+    const char *summary[3] = {"", "", ""};
+    splitDeckSummary(options[index].label, summary);
+    MenuItemInterface *activeItem = static_cast<MenuItemInterface *>(options[index].hoverPointer);
+
+    const int launchH = 22;
+    const int launchY = heroY + heroH - launchH - 6;
+    const int bodyTop = heroY + 22;
+    const int bodyH = launchY - bodyTop - 4;
+
+    if (!portrait) {
+        // Horizontal Hero: centered big icon on top, summary below
+        const int iconBox = min(56, max(28, bodyH - 36));
+        if (activeItem) {
+            activeItem->drawIconInBox(heroX + heroW / 2, bodyTop + iconBox / 2, iconBox, pri, kHeroBg);
+        }
+        const int listY = bodyTop + iconBox + 4;
+        tft.setTextSize(FP);
+        tft.setTextColor(sec, kHeroBg);
+        for (int k = 0; k < 3; ++k) {
+            if (summary[k][0] != '\0' && listY + k * 11 + 8 < launchY) {
+                tft.drawString(String("> ") + summary[k], heroX + 10, listY + k * 11, 1);
+            }
+        }
+    } else {
+        // Portrait Hero: icon on left, 3-line summary on right
+        const int iconBox = min(52, bodyH - 4);
+        if (activeItem) {
+            activeItem->drawIconInBox(heroX + 8 + iconBox / 2, bodyTop + bodyH / 2, iconBox, pri, kHeroBg);
+        }
+        const int tx = heroX + iconBox + 16;
+        tft.setTextSize(FP);
+        tft.setTextColor(sec, kHeroBg);
+        for (int k = 0; k < 3; ++k) {
+            if (summary[k][0] != '\0') {
+                tft.drawString(String("> ") + summary[k], tx, bodyTop + 6 + k * 14, 1);
+            }
+        }
+    }
+
+    // Bottom [ LAUNCH > ] bar inside Hero Panel
+    tft.fillRoundRect(heroX + 8, launchY, heroW - 16, launchH, 3, pri);
+    tft.setTextSize(FP);
+    tft.setTextColor(bg, pri);
+    String launchLbl = "[ OPEN " + options[index].label + " > ]";
+    launchLbl.toUpperCase();
+    tft.drawCentreString(launchLbl, heroX + heroW / 2, launchY + (launchH - LH * FP) / 2, 1);
+
+#if defined(HAS_TOUCH)
+    TouchFooter();
+#endif
+    _gridLastIndex = index;
+    _gridRedrawAll = false;
 }
 
 /*********************************************************************

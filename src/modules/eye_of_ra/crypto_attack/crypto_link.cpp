@@ -3,6 +3,7 @@
 #include "core/display.h"
 #include "core/mykeyboard.h"
 #include "core/radio_mem.h"
+#include "core/sd_functions.h"
 #include "core/utils.h"
 #include "core/wifi/wifi_common.h"
 #include "modules/ble/ble_common.h"
@@ -57,7 +58,11 @@ void enqueueCapturedFrameSafe(const CapturedFrame &frame) {
             portYIELD_FROM_ISR();
         }
     } else {
-        xQueueSend(gRxQueue, &frame, 0);
+        if (xQueueSend(gRxQueue, &frame, 0) != pdTRUE) {
+            CapturedFrame dropped;
+            (void)xQueueReceive(gRxQueue, &dropped, 0);
+            (void)xQueueSend(gRxQueue, &frame, 0);
+        }
     }
 }
 
@@ -76,20 +81,23 @@ void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len)
         return;
     }
 
-    CapturedFrame frame{};
-    frame.timestampMs = millis();
-    if (info->src_addr) { memcpy(frame.senderMac, info->src_addr, 6); }
-    if (info->rx_ctrl) { frame.rssi = (int8_t)info->rx_ctrl->rssi; }
-    frame.rawLen = (uint16_t)(kEyeRaHeaderSize + ctLen + kEyeRaTagSize);
-    memcpy(frame.raw, data, frame.rawLen);
+    static CapturedFrame s_rxFrame;
+    memset(&s_rxFrame, 0, sizeof(s_rxFrame));
+    s_rxFrame.timestampMs = millis();
+    if (info->src_addr) { memcpy(s_rxFrame.senderMac, info->src_addr, 6); }
+    if (info->rx_ctrl) { s_rxFrame.rssi = (int8_t)info->rx_ctrl->rssi; }
+    s_rxFrame.rawLen = (uint16_t)(kEyeRaHeaderSize + ctLen + kEyeRaTagSize);
+    memcpy(s_rxFrame.raw, data, s_rxFrame.rawLen);
 
-    enqueueCapturedFrameSafe(frame);
+    enqueueCapturedFrameSafe(s_rxFrame);
 }
 
-// Strict ISR/task-safe 802.11 promiscuous filter for CYD #3:
+// Strict Wi-Fi-task-safe 802.11 promiscuous filter for CYD #3:
 // Accepts ONLY ESP-NOW vendor-action frames (subtype 0xD0, cat 0x7F, OUI 18:FE:34)
 // containing EYE_RA_MAGIC (0x5241) and version 0x01. Zero third-party traffic is captured.
-void IRAM_ATTR snifferPromiscuousCb(void *buf, wifi_promiscuous_pkt_type_t type) {
+// Note: ESP-IDF invokes wifi_promiscuous_cb_t from the Wi-Fi driver task (not an ISR),
+// so we keep it out of IRAM and avoid large stack allocations.
+void snifferPromiscuousCb(void *buf, wifi_promiscuous_pkt_type_t type) {
     if (type != WIFI_PKT_MGMT || !buf || !gRxQueue) { return; }
 
     const wifi_promiscuous_pkt_t *pkt = static_cast<const wifi_promiscuous_pkt_t *>(buf);
@@ -129,15 +137,16 @@ void IRAM_ATTR snifferPromiscuousCb(void *buf, wifi_promiscuous_pkt_type_t type)
             const uint16_t cLen = (uint16_t)p[off + 20] | ((uint16_t)p[off + 21] << 8);
             const int frameLen = (int)(kEyeRaHeaderSize + cLen + kEyeRaTagSize);
             if (suite <= 2 && cLen >= 1 && cLen <= kEyeRaMaxCiphertext && off + frameLen <= mpduLen) {
-                CapturedFrame cf{};
-                cf.timestampMs = millis();
-                memcpy(cf.senderMac, p + 10, 6); // 802.11 addr2 = Source MAC
-                cf.rssi = (int8_t)pkt->rx_ctrl.rssi;
-                cf.rawLen = (uint16_t)frameLen;
-                memcpy(cf.raw, p + off, frameLen);
+                static CapturedFrame s_cbFrame;
+                memset(&s_cbFrame, 0, sizeof(s_cbFrame));
+                s_cbFrame.timestampMs = millis();
+                memcpy(s_cbFrame.senderMac, p + 10, 6); // 802.11 addr2 = Source MAC
+                s_cbFrame.rssi = (int8_t)pkt->rx_ctrl.rssi;
+                s_cbFrame.rawLen = (uint16_t)frameLen;
+                memcpy(s_cbFrame.raw, p + off, frameLen);
                 gIsrCapturedCount = gIsrCapturedCount + 1;
 
-                enqueueCapturedFrameSafe(cf);
+                enqueueCapturedFrameSafe(s_cbFrame);
                 return;
             }
         }
@@ -211,15 +220,16 @@ bool initPromiscuousSnifferOnActiveChannel() {
     ensureWifiPlatform();
     WiFi.disconnect(false, false);
     WiFi.mode(WIFI_STA);
-    delay(40);
+    delay(50);
     esp_wifi_set_ps(WIFI_PS_NONE);
-    esp_wifi_set_channel(gActiveChannel, WIFI_SECOND_CHAN_NONE);
 
     wifi_promiscuous_filter_t filt{};
     filt.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT;
     esp_wifi_set_promiscuous_filter(&filt);
     esp_wifi_set_promiscuous_rx_cb(snifferPromiscuousCb);
-    return esp_wifi_set_promiscuous(true) == ESP_OK;
+    if (esp_wifi_set_promiscuous(true) != ESP_OK) { return false; }
+    // On ESP-IDF 5.x, channel pinning must happen AFTER promiscuous mode is enabled.
+    return esp_wifi_set_channel(gActiveChannel, WIFI_SECOND_CHAN_NONE) == ESP_OK;
 }
 
 struct ActionButton {
@@ -494,6 +504,8 @@ void runCyd1SenderTx() {
         return;
     }
 
+    if (!sdcardMounted) { setupSdCard(); }
+
     uint8_t key32[32];
     memcpy(key32, getActiveLabPsk(), 32);
 
@@ -652,6 +664,8 @@ void runCyd2ReceiverRx() {
         return;
     }
 
+    if (!sdcardMounted) { setupSdCard(); }
+
     uint8_t key32[32];
     memcpy(key32, getActiveLabPsk(), 32);
 
@@ -788,6 +802,8 @@ void runCyd3PassiveSniffer() {
         return;
     }
 
+    if (!sdcardMounted) { setupSdCard(); }
+
     uint8_t key32[32];
     memcpy(key32, getActiveLabPsk(), 32);
 
@@ -838,19 +854,10 @@ void runCyd3PassiveSniffer() {
         }
     };
 
-    auto redraw = [&]() {
-        drawMainBorder(true);
-#if defined(HAS_TOUCH)
-        TouchFooter();
-#endif
+    auto redrawTelemetry = [&]() {
         const int hdrY = STATUS_BAR_HEIGHT + 4;
-        tft.fillRect(innerX, hdrY, innerW, 18, 0x18C0);
-        tft.setTextSize(FP);
-        tft.setTextColor(bruceConfig.priColor, 0x18C0);
-        String hdrTitle = "CYD #3 // 0x5241 SNIFFER CH " + String(gActiveChannel);
-        tft.drawCentreString(hdrTitle, tftWidth / 2, hdrY + 5, 1);
-
         const int maxC = (innerW - 46) / LW;
+        tft.fillRect(innerX + 2, hdrY + 22, innerW - 4, btnY - (hdrY + 24), bruceConfig.bgColor);
         String stats = "RA:" + String(capturedCount) + " IGN:" + String(gNonLabIgnoredCount) +
                        " SD:" + (sdcardMounted ? String(sdLoggedCount) : String("NO")) +
                        (pskEnabled ? " KEY:ON" : " KEY:OFF");
@@ -867,13 +874,30 @@ void runCyd3PassiveSniffer() {
         );
         drawKvLine(innerX + 4, hdrY + 80, "HEX :", lastHex, bruceConfig.secColor, maxC);
         drawKvLine(innerX + 4, hdrY + 96, "MSG :", lastMsg, kColorYellowSoft, maxC);
+    };
 
+    auto redrawButtons = [&]() {
         ActionButton btns[3] = {
             {innerX,                    btnY, thirdW, 24, pskEnabled ? "KEY: ON" : "KEY: OFF", pskEnabled},
             {innerX + thirdW + 6,       btnY, thirdW, 24, "EDIT PSK",                          false     },
             {innerX + 2 * (thirdW + 6), btnY, thirdW, 24, "EXIT",                              false     },
         };
         drawActionButtons(btns, 3);
+    };
+
+    auto redraw = [&]() {
+        drawMainBorder(true);
+#if defined(HAS_TOUCH)
+        TouchFooter();
+#endif
+        const int hdrY = STATUS_BAR_HEIGHT + 4;
+        tft.fillRect(innerX, hdrY, innerW, 18, 0x18C0);
+        tft.setTextSize(FP);
+        tft.setTextColor(bruceConfig.priColor, 0x18C0);
+        String hdrTitle = "CYD #3 // 0x5241 SNIFFER CH " + String(gActiveChannel);
+        tft.drawCentreString(hdrTitle, tftWidth / 2, hdrY + 5, 1);
+        redrawTelemetry();
+        redrawButtons();
     };
 
     redraw();
@@ -901,7 +925,7 @@ void runCyd3PassiveSniffer() {
                 hasCachedPkt = true;
                 evaluateAndOptionallyLog(cachedMeta, cachedPkt, true);
                 shownIgnored = gNonLabIgnoredCount;
-                redraw();
+                redrawTelemetry();
             }
         }
 
@@ -924,7 +948,8 @@ void runCyd3PassiveSniffer() {
             if (hit == 0) {
                 pskEnabled = !pskEnabled;
                 if (hasCachedPkt) { evaluateAndOptionallyLog(cachedMeta, cachedPkt, pskEnabled); }
-                redraw();
+                redrawTelemetry();
+                redrawButtons();
             } else if (hit == 1) {
                 const String edited = keyboard(String(getLabPassphrase()), 48, "Lab PSK Passphrase:");
                 if (isKeyboardInputAccepted(edited)) {
@@ -940,7 +965,8 @@ void runCyd3PassiveSniffer() {
         if (check(SelPress) || check(NextPress)) {
             pskEnabled = !pskEnabled;
             if (hasCachedPkt) { evaluateAndOptionallyLog(cachedMeta, cachedPkt, pskEnabled); }
-            redraw();
+            redrawTelemetry();
+            redrawButtons();
         }
         // PrevPress simulates a 1-bit tamper on the cached packet for instant T-12 GCM tag rejection demo.
         if (check(PrevPress) && hasCachedPkt) {
@@ -948,7 +974,7 @@ void runCyd3PassiveSniffer() {
             tampered.flags |= kEyeRaFlagTamper;
             tampered.ciphertext[0] ^= 0x01;
             evaluateAndOptionallyLog(cachedMeta, tampered, false);
-            redraw();
+            redrawTelemetry();
         }
         if (check(EscPress)) { break; }
         delay(20);
