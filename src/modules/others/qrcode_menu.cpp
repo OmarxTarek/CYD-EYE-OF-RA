@@ -31,17 +31,27 @@ String calculate_crc(String input) {
 
 void qrcode_display(const String &qrcodeUrl) {
 #ifndef USE_DUMMY_TFT
+    if (qrcodeUrl.isEmpty() || qrcodeUrl == "\x1B") return;
     QRcode qrcode(&tft);
     qrcode.init();
     qrcode.create(qrcodeUrl);
-    delay(300); // Due to M5 sel press, it could be confusing with next line
-    while (!check(EscPress) && !check(SelPress)) delay(100);
+    delay(250);
+    touchPoint.pressed = false;
+    check(AnyKeyPress);
+    while (!check(EscPress) && !check(SelPress)) {
+        if (touchPoint.pressed) {
+            touchPoint.pressed = false;
+            break;
+        }
+        delay(30);
+    }
     tft.fillScreen(bruceConfig.bgColor);
 #endif
 }
 
 void display_custom_qrcode() {
     String message = keyboard("", 100, "QRCode text:");
+    if (message == "\x1B" || message.isEmpty()) return;
     return qrcode_display(message);
 }
 

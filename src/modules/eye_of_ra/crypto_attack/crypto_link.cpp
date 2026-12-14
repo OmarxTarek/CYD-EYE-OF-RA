@@ -184,10 +184,13 @@ void teardownRadio(bool turnOffIfIdle = true) {
 
 bool initEspNowOnActiveChannel(bool registerTxPeer) {
     cleanlyStopWebUiForWiFiFeature();
+    teardownRadio(false);
     if (!prepareRadioMemory()) { return false; }
 
     ensureWifiPlatform();
-    teardownRadio(false);
+    // ESP-NOW needs a started STA interface. teardownRadio() may have stopped the driver,
+    // so bring it up explicitly here instead of trusting the current mode.
+    if (!WiFi.mode(WIFI_STA)) { return false; }
     WiFi.disconnect(false, false);
     delay(60);
     gRadioStarted = true;

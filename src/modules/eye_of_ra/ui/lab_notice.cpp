@@ -1,7 +1,12 @@
 #include "modules/eye_of_ra/ui/lab_notice.h"
 
 #include "core/display.h"
+#include "core/radio_mem.h"
+#include "core/sd_functions.h"
 #include "core/utils.h"
+#include "core/wifi/webInterface.h"
+#include "core/wifi/wifi_common.h"
+#include "modules/ble/ble_common.h"
 #include "modules/eye_of_ra/export/sniffer_logger.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include <Arduino.h>
@@ -13,6 +18,21 @@ namespace eye_of_ra {
 namespace {
 
 bool gLabConsentAccepted = false;
+
+uint16_t scaleColor565(uint16_t c, uint8_t num, uint8_t den) {
+    uint16_t r = (((c >> 11) & 0x1F) * num) / den;
+    uint16_t g = (((c >> 5) & 0x3F) * num) / den;
+    uint16_t b = ((c & 0x1F) * num) / den;
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+uint16_t softTint565(uint16_t c) {
+    // Soft bright tint matching the active UI color preset (Yellow, Blue, Green, Red, White)
+    uint16_t r = min<uint16_t>(0x1F, ((c >> 11) & 0x1F) + 6);
+    uint16_t g = min<uint16_t>(0x3F, ((c >> 5) & 0x3F) + 12);
+    uint16_t b = min<uint16_t>(0x1F, (c & 0x1F) + 6);
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
 
 void drawLabGateButtons(int selectedIdx, int btnX, int btnW, int acceptY, int cancelY, int btnH) {
     const uint16_t pri = bruceConfig.priColor;
@@ -75,7 +95,7 @@ bool showAuthorizedLabNotice() {
     tft.drawCentreString("! AUTHORIZED LAB USE ONLY !", tftWidth / 2, bannerY + 6, 1);
 
     // 3-line lab consent body
-    tft.setTextColor(kColorYellowSoft, bg);
+    tft.setTextColor(softTint565(pri), bg);
     tft.drawCentreString("Use Eye of Ra strictly against", tftWidth / 2, bannerY + 30, 1);
     tft.drawCentreString("owned or explicitly permitted", tftWidth / 2, bannerY + 42, 1);
     tft.drawCentreString("lab networks and test devices.", tftWidth / 2, bannerY + 54, 1);
@@ -153,10 +173,12 @@ void showTelemetryScreen(
     const int innerW = tftWidth - 2 * innerX;
     const int headerY = STATUS_BAR_HEIGHT + 4;
 
-    // Header strip
-    tft.fillRect(innerX, headerY, innerW, 18, 0x18C0);
+    // Header strip (tinted dynamically to match active UI color preset)
+    const uint16_t hdrBg = scaleColor565(pri, 1, 8);
+    const uint16_t softCol = softTint565(pri);
+    tft.fillRect(innerX, headerY, innerW, 18, hdrBg);
     tft.setTextSize(FP);
-    tft.setTextColor(pri, 0x18C0);
+    tft.setTextColor(pri, hdrBg);
     tft.drawCentreString(headerTitle, tftWidth / 2, headerY + 5, 1);
 
     // Key-value rows
@@ -172,7 +194,7 @@ void showTelemetryScreen(
         if ((int)val.length() > maxValChars && maxValChars > 3) {
             val = val.substring(0, maxValChars - 2) + "..";
         }
-        tft.setTextColor(i % 2 == 0 ? kColorYellowSoft : pri, bg);
+        tft.setTextColor(i % 2 == 0 ? softCol : pri, bg);
         tft.setCursor(valX, rowY);
         tft.print(val);
         rowY += 18;
@@ -216,7 +238,18 @@ void showEyeOfRaAbout() {
 void runWifiSurveyLab() {
     if (!ensureAuthorizedLabNotice()) { return; }
 
+    cleanlyStopWebUiForWiFiFeature();
+    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
+        stopBLEStack();
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (!radioHasMemForWifi()) {
+        displayError("Low RAM: free BLE/SD first", true);
+        return;
+    }
+
     displayInfo("Passive Wi-Fi AP scan...", false);
+    ensureWifiPlatform();
     WiFi.mode(WIFI_STA);
     // Passive beacon listen (passive = true): transmits zero probe/disruptive frames (T-07).
     const int found = WiFi.scanNetworks(false, true, true, 300);
@@ -250,6 +283,7 @@ void runWifiSurveyLab() {
 }
 
 void runSdStorageCheck() {
+    if (!sdcardMounted) { setupSdCard(); }
     if (!sdcardMounted) {
         showTelemetryScreen(
             "EYE OF RA // SD STORAGE",

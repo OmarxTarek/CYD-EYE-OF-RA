@@ -11,6 +11,7 @@
 #include "current_year.h"
 #include "esp32-hal-psram.h"
 #include "esp_heap_caps.h"
+#include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_wifi.h"
 #include <functional>
@@ -470,6 +471,28 @@ void setup() {
         SAFE_STACK_BUFFER_SIZE / 4
     ); // Must be invoked before Serial.begin(). Default is 256 chars
     Serial.begin(115200);
+
+    // Name the cause of the previous reset before anything else runs, so a silent
+    // reboot reports itself on the next boot instead of leaving us guessing.
+    {
+        const esp_reset_reason_t rr = esp_reset_reason();
+        const char *rrName = "UNKNOWN";
+        switch (rr) {
+            case ESP_RST_POWERON: rrName = "POWERON (normal)"; break;
+            case ESP_RST_EXT: rrName = "EXT_PIN"; break;
+            case ESP_RST_SW: rrName = "SW_RESTART"; break;
+            case ESP_RST_PANIC: rrName = "PANIC (exception/abort)"; break;
+            case ESP_RST_INT_WDT: rrName = "INT_WDT"; break;
+            case ESP_RST_TASK_WDT: rrName = "TASK_WDT (task blocked)"; break;
+            case ESP_RST_WDT: rrName = "OTHER_WDT"; break;
+            case ESP_RST_DEEPSLEEP: rrName = "DEEPSLEEP"; break;
+            case ESP_RST_BROWNOUT: rrName = "BROWNOUT (power dip)"; break;
+            case ESP_RST_SDIO: rrName = "SDIO"; break;
+            default: break;
+        }
+        Serial.printf("\n[BOOT] reset_reason=%d (%s)\n", (int)rr, rrName);
+        Serial.flush();
+    }
 
     log_d("Total heap: %d", ESP.getHeapSize());
     log_d("Free heap: %d", ESP.getFreeHeap());

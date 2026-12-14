@@ -10,6 +10,7 @@
 #include "core/display.h"
 #include "core/mykeyboard.h"
 #include "core/radio_mem.h"
+#include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
 #include "modules/ble/ble_common.h"
 #include "wifi_spectrum.h"
@@ -25,8 +26,8 @@ static volatile uint32_t ca_bytes = 0;
 static volatile uint32_t ca_pkts = 0;
 static volatile int8_t ca_rssi_peak = -128;
 
-// Keep the callback minimal: just accumulate. Airtime is estimated in the loop.
-static void IRAM_ATTR ca_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
+// Keep the callback minimal: just accumulate. Runs in Wi-Fi task (no IRAM_ATTR needed).
+static void ca_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
     const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
     if (!pkt) return;
     ca_pkts++;
@@ -69,6 +70,7 @@ static void ca_stop_wifi() {
 
 void channel_analyzer_setup() {
     returnToMenu = false;
+    cleanlyStopWebUiForWiFiFeature();
 
     if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
         stopBLEStack();

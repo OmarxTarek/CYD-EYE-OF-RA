@@ -77,12 +77,17 @@ void ble_info(const String &name, const String &address, const String &signal) {
         "   Press " + String(BTN_ALIAS) + " to act", tftWidth / 2, tftHeight - BORDER_PAD_X - LH * FP, 1
     );
 
-    delay(300);
-    while (!check(SelPress)) {
-        while (!check(SelPress)) { yield(); }
-        eye_of_ra::showBleDeviceExportPrompt({name, address, signal.toInt()});
-        returnToMenu = true;
-        break;
+    delay(250);
+    touchPoint.pressed = false;
+    check(AnyKeyPress);
+    while (true) {
+        if (check(EscPress)) { break; }
+        if (check(SelPress) || touchPoint.pressed) {
+            touchPoint.pressed = false;
+            eye_of_ra::showBleDeviceExportPrompt({name, address, signal.toInt()});
+            break;
+        }
+        delay(15);
     }
 }
 
@@ -231,7 +236,9 @@ void ble_scan() {
             }
         }
 
-        if (options.size() >= MAX_DISPLAY_DEVICES) { options.emplace_back("... and more devices", nullptr); }
+        if (options.size() >= MAX_DISPLAY_DEVICES) {
+            options.emplace_back("... and more devices", []() {}, false, nullptr, nullptr, false, false);
+        }
     } catch (...) {
         displayError("BLE scan error");
         pBLEScan->clearResults();
@@ -267,7 +274,7 @@ void ble_scan() {
 
 bool initBLEServer() {
     uint64_t chipid = ESP.getEfuseMac();
-    String blename = "Bruce-" + String((uint8_t)(chipid >> 32), HEX);
+    String blename = "EyeOfRa-" + String((uint8_t)(chipid >> 32), HEX);
 
     if (!is_ble_inited) {
         BLEDevice::init(blename.c_str());
@@ -327,7 +334,7 @@ void disPlayBLESend() {
     pServer->getAdvertising()->start();
 
     uint64_t chipid = ESP.getEfuseMac();
-    String blename = "Bruce-" + String((uint8_t)(chipid >> 32), HEX);
+    String blename = "EyeOfRa-" + String((uint8_t)(chipid >> 32), HEX);
 
     BLEConnected = true;
 

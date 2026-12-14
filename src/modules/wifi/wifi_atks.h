@@ -24,8 +24,9 @@ extern uint8_t targetBssid[6];
  *
  * @param frame_buffer
  * @param size size of frame buffer
+ * @return esp_err_t from the last esp_wifi_80211_tx() attempt
  */
-void send_raw_frame(const uint8_t *frame_buffer, int size);
+esp_err_t send_raw_frame(const uint8_t *frame_buffer, int size);
 
 /**
  * @brief Prepare deauthentication frame with forged source AP from given ap_record

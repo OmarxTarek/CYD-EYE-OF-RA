@@ -10,6 +10,7 @@
 #include "core/display.h"
 #include "core/mykeyboard.h"
 #include "core/radio_mem.h"
+#include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
 #include "modules/ble/ble_common.h"
 #include "wifi_spectrum.h"
@@ -33,7 +34,7 @@ static const uint16_t JD_DWELL = 100;
 static volatile uint32_t jd_deauth = 0;
 static volatile uint32_t jd_total = 0;
 
-static void IRAM_ATTR jd_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
+static void jd_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
     const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
     if (!pkt) return;
     jd_total++;
@@ -90,6 +91,7 @@ static void jd_normalize(const uint16_t *src, uint8_t *dst, uint32_t thr) {
 
 void jam_detect_setup() {
     returnToMenu = false;
+    cleanlyStopWebUiForWiFiFeature();
 
     if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
         stopBLEStack();
