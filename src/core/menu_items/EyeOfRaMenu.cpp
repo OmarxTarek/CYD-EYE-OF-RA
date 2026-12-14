@@ -2,14 +2,12 @@
 
 #include "core/display.h"
 #include "core/menu_items/ConfigMenu.h"
-#include "core/sd_functions.h"
 #include "core/settings.h"
 #include "core/utils.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include "modules/eye_of_ra/ui/lab_notice.h"
 #include "modules/eye_of_ra/ui/logo_bits.h"
 #include "modules/others/qrcode_menu.h"
-#include <LittleFS.h>
 #include <globals.h>
 
 void EyeOfRaMenu::optionsMenu() {
@@ -20,7 +18,6 @@ void EyeOfRaMenu::optionsMenu() {
         options.push_back({"Device Config", []() { ConfigMenu().optionsMenu(); }});
         options.push_back({"QRCodes", qrcode_menu});
         options.push_back({"Lab Notice", []() { eye_of_ra::showAuthorizedLabNotice(); }});
-        options.push_back({"UI Config Files", []() { loopSD(LittleFS); }});
         options.push_back({"About Eye of Ra", eye_of_ra::showEyeOfRaAbout});
         addOptionToMainMenu();
 

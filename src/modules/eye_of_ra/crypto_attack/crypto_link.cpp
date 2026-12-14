@@ -5,6 +5,7 @@
 #include "core/radio_mem.h"
 #include "core/sd_functions.h"
 #include "core/utils.h"
+#include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
 #include "modules/ble/ble_common.h"
 #include "modules/eye_of_ra/crypto_attack/eye_ra_crypto.h"
@@ -33,6 +34,7 @@ uint16_t gTxSeq = 1;
 uint8_t gActiveChannel = kCryptoChannel;
 
 QueueHandle_t gRxQueue = nullptr;
+bool gRadioStarted = false;
 volatile int gLastTxStatus = -1; // -1=none, 0=ok, 1=fail
 volatile uint32_t gIsrCapturedCount = 0;
 volatile uint32_t gNonLabIgnoredCount = 0;
@@ -164,11 +166,14 @@ bool prepareRadioMemory() {
 }
 
 void teardownRadio(bool turnOffIfIdle = true) {
-    esp_wifi_set_promiscuous(false);
-    esp_wifi_set_promiscuous_rx_cb(nullptr);
-    esp_now_unregister_send_cb();
-    esp_now_unregister_recv_cb();
-    esp_now_deinit();
+    if (gRadioStarted || WiFi.getMode() != WIFI_MODE_NULL) {
+        esp_wifi_set_promiscuous(false);
+        esp_wifi_set_promiscuous_rx_cb(nullptr);
+        esp_now_unregister_send_cb();
+        esp_now_unregister_recv_cb();
+        esp_now_deinit();
+    }
+    gRadioStarted = false;
     if (gRxQueue) {
         vQueueDelete(gRxQueue);
         gRxQueue = nullptr;
@@ -177,13 +182,16 @@ void teardownRadio(bool turnOffIfIdle = true) {
 }
 
 bool initEspNowOnActiveChannel(bool registerTxPeer) {
+    cleanlyStopWebUiForWiFiFeature();
     teardownRadio(false);
     if (!prepareRadioMemory()) { return false; }
 
     ensureWifiPlatform();
+    if (!WiFi.mode(WIFI_STA)) { return false; }
     WiFi.disconnect(false, false);
-    WiFi.mode(WIFI_STA);
-    delay(40);
+    delay(60);
+    gRadioStarted = true;
+
     esp_wifi_set_ps(WIFI_PS_NONE);
     esp_wifi_set_promiscuous(true);
     esp_wifi_set_channel(gActiveChannel, WIFI_SECOND_CHAN_NONE);
@@ -201,7 +209,7 @@ bool initEspNowOnActiveChannel(bool registerTxPeer) {
         peer.encrypt = false;
         if (esp_now_add_peer(&peer) != ESP_OK) { return false; }
     } else {
-        gRxQueue = xQueueCreate(12, sizeof(CapturedFrame));
+        gRxQueue = xQueueCreate(8, sizeof(CapturedFrame));
         if (!gRxQueue) { return false; }
         esp_now_register_recv_cb(onEspNowRecv);
     }
@@ -209,18 +217,23 @@ bool initEspNowOnActiveChannel(bool registerTxPeer) {
 }
 
 bool initPromiscuousSnifferOnActiveChannel() {
+    cleanlyStopWebUiForWiFiFeature();
     teardownRadio(false);
     if (!prepareRadioMemory()) { return false; }
 
     gIsrCapturedCount = 0;
     gNonLabIgnoredCount = 0;
-    gRxQueue = xQueueCreate(16, sizeof(CapturedFrame));
-    if (!gRxQueue) { return false; }
 
     ensureWifiPlatform();
+    if (!WiFi.mode(WIFI_STA)) { return false; }
     WiFi.disconnect(false, false);
-    WiFi.mode(WIFI_STA);
-    delay(50);
+    delay(60);
+    gRadioStarted = true;
+
+    // Allocate RX queue AFTER Wi-Fi claims its contiguous DMA block on no-PSRAM ESP32
+    gRxQueue = xQueueCreate(8, sizeof(CapturedFrame));
+    if (!gRxQueue) { return false; }
+
     esp_wifi_set_ps(WIFI_PS_NONE);
 
     wifi_promiscuous_filter_t filt{};
@@ -607,6 +620,10 @@ void runCyd1SenderTx() {
 
     redraw();
     delay(150);
+#if defined(HAS_TOUCH)
+    const bool prevTouchZone = touchZoneOutsideFooterEnabled;
+    touchZoneOutsideFooterEnabled = false;
+#endif
     touchPoint.pressed = false;
     check(AnyKeyPress);
 
@@ -654,6 +671,9 @@ void runCyd1SenderTx() {
         delay(20);
     }
 
+#if defined(HAS_TOUCH)
+    touchZoneOutsideFooterEnabled = prevTouchZone;
+#endif
     teardownRadio();
 }
 
@@ -741,6 +761,10 @@ void runCyd2ReceiverRx() {
 
     redraw();
     delay(150);
+#if defined(HAS_TOUCH)
+    const bool prevTouchZone = touchZoneOutsideFooterEnabled;
+    touchZoneOutsideFooterEnabled = false;
+#endif
     touchPoint.pressed = false;
     check(AnyKeyPress);
 
@@ -792,17 +816,21 @@ void runCyd2ReceiverRx() {
         delay(20);
     }
 
+#if defined(HAS_TOUCH)
+    touchZoneOutsideFooterEnabled = prevTouchZone;
+#endif
     teardownRadio();
 }
 
 void runCyd3PassiveSniffer() {
+    // Check SD mount BEFORE starting promiscuous Wi-Fi to avoid SPI/DMA contention on empty slots
+    if (!sdcardMounted) { setupSdCard(); }
+
     if (!initPromiscuousSnifferOnActiveChannel()) {
         displayError("Promiscuous init failed", true);
         teardownRadio();
         return;
     }
-
-    if (!sdcardMounted) { setupSdCard(); }
 
     uint8_t key32[32];
     memcpy(key32, getActiveLabPsk(), 32);
@@ -818,8 +846,16 @@ void runCyd3PassiveSniffer() {
     String lastMsg = "-";
     DecryptStatus lastDecStat = DecryptStatus::kLockedNoKey;
     bool hasCachedPkt = false;
-    EyeRaPacket cachedPkt{};
-    CapturedFrame cachedMeta{};
+
+    // Keep large packet structs off the 8KB Arduino loopTask stack to prevent stack-overflow reboots
+    static EyeRaPacket s_cachedPkt;
+    static CapturedFrame s_cachedMeta;
+    static CapturedFrame s_rxFrame;
+    static EyeRaPacket s_rxPkt;
+    static EyeRaPacket s_tamperedPkt;
+    s_cachedPkt = EyeRaPacket{};
+    s_cachedMeta = CapturedFrame{};
+    s_rxFrame = CapturedFrame{};
 
     const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 6;
     const int innerW = tftWidth - 2 * innerX;
@@ -902,6 +938,10 @@ void runCyd3PassiveSniffer() {
 
     redraw();
     delay(150);
+#if defined(HAS_TOUCH)
+    const bool prevTouchZone = touchZoneOutsideFooterEnabled;
+    touchZoneOutsideFooterEnabled = false;
+#endif
     touchPoint.pressed = false;
     check(AnyKeyPress);
 
@@ -913,17 +953,15 @@ void runCyd3PassiveSniffer() {
 
     uint32_t lastIgnoredRefresh = 0;
     uint32_t shownIgnored = 0;
-    CapturedFrame cf{};
 
     while (true) {
-        if (gRxQueue && xQueueReceive(gRxQueue, &cf, 0) == pdTRUE) {
-            EyeRaPacket pkt;
-            if (parseEyeRaFrame(cf.raw, cf.rawLen, pkt)) {
+        if (gRxQueue && xQueueReceive(gRxQueue, &s_rxFrame, 0) == pdTRUE) {
+            if (parseEyeRaFrame(s_rxFrame.raw, s_rxFrame.rawLen, s_rxPkt)) {
                 ++capturedCount;
-                cachedMeta = cf;
-                cachedPkt = pkt;
+                s_cachedMeta = s_rxFrame;
+                s_cachedPkt = s_rxPkt;
                 hasCachedPkt = true;
-                evaluateAndOptionallyLog(cachedMeta, cachedPkt, true);
+                evaluateAndOptionallyLog(s_cachedMeta, s_cachedPkt, true);
                 shownIgnored = gNonLabIgnoredCount;
                 redrawTelemetry();
             }
@@ -947,15 +985,18 @@ void runCyd3PassiveSniffer() {
             touchPoint.pressed = false;
             if (hit == 0) {
                 pskEnabled = !pskEnabled;
-                if (hasCachedPkt) { evaluateAndOptionallyLog(cachedMeta, cachedPkt, pskEnabled); }
+                if (hasCachedPkt) { evaluateAndOptionallyLog(s_cachedMeta, s_cachedPkt, pskEnabled); }
                 redrawTelemetry();
                 redrawButtons();
             } else if (hit == 1) {
                 const String edited = keyboard(String(getLabPassphrase()), 48, "Lab PSK Passphrase:");
+#if defined(HAS_TOUCH)
+                touchZoneOutsideFooterEnabled = false;
+#endif
                 if (isKeyboardInputAccepted(edited)) {
                     setLabPassphrase(edited.c_str());
                     memcpy(key32, getActiveLabPsk(), 32);
-                    if (hasCachedPkt) { evaluateAndOptionallyLog(cachedMeta, cachedPkt, pskEnabled); }
+                    if (hasCachedPkt) { evaluateAndOptionallyLog(s_cachedMeta, s_cachedPkt, pskEnabled); }
                 }
                 redraw();
             } else if (hit == 2) {
@@ -964,22 +1005,25 @@ void runCyd3PassiveSniffer() {
         }
         if (check(SelPress) || check(NextPress)) {
             pskEnabled = !pskEnabled;
-            if (hasCachedPkt) { evaluateAndOptionallyLog(cachedMeta, cachedPkt, pskEnabled); }
+            if (hasCachedPkt) { evaluateAndOptionallyLog(s_cachedMeta, s_cachedPkt, pskEnabled); }
             redrawTelemetry();
             redrawButtons();
         }
         // PrevPress simulates a 1-bit tamper on the cached packet for instant T-12 GCM tag rejection demo.
         if (check(PrevPress) && hasCachedPkt) {
-            EyeRaPacket tampered = cachedPkt;
-            tampered.flags |= kEyeRaFlagTamper;
-            tampered.ciphertext[0] ^= 0x01;
-            evaluateAndOptionallyLog(cachedMeta, tampered, false);
+            s_tamperedPkt = s_cachedPkt;
+            s_tamperedPkt.flags |= kEyeRaFlagTamper;
+            s_tamperedPkt.ciphertext[0] ^= 0x01;
+            evaluateAndOptionallyLog(s_cachedMeta, s_tamperedPkt, false);
             redrawTelemetry();
         }
         if (check(EscPress)) { break; }
         delay(20);
     }
 
+#if defined(HAS_TOUCH)
+    touchZoneOutsideFooterEnabled = prevTouchZone;
+#endif
     teardownRadio();
 }
 
@@ -990,8 +1034,6 @@ void runCryptoLinkMenu() {
         std::vector<Option> items = {
             {"Transceiver (TX + RX)",   []() { runCryptoLinkTransceiverView(1, gActiveChannel); }},
             {"CYD #3: Passive Sniffer", runCyd3PassiveSniffer                                    },
-            {"CYD #1: Sender (TX)",     runCyd1SenderTx                                          },
-            {"CYD #2: Receiver (RX)",   runCyd2ReceiverRx                                        },
             {chLabel.c_str(),           []() { gActiveChannel = nextFallbackChannel(gActiveChannel); }},
             {"Crypto Self-Test",
              []() {
@@ -1019,21 +1061,6 @@ void runCryptoLinkMenu() {
                          {"HEAP:", String(rep.free_heap_bytes / 1024) + " KB free"},
                      },
                      rep.allPassed() ? "ALL CRYPTO GATES PASSED" : "CRYPTO SELF-TEST FAILED",
-                     "Tap screen or OK to return"
-                 );
-             }},
-            {"Wire Spec (0x5241)",
-             []() {
-                 showTelemetryScreen(
-                     "EYE OF RA // WIRE CONTRACT",
-                     {
-                         {"MAG :", "0x5241 ('RA' LE) | Ver 0x01"},
-                         {"SIZE:", "22B Hdr + 1..160B + 16B Tag"},
-                         {"MAX :", String(kEyeRaMaxWireLen) + " B (< 250B ESP-NOW)"},
-                         {"CHAN:", "Ch " + String(gActiveChannel) + " | AAD = 22B Header"},
-                         {"SUIT:", "0=PLAIN 1=XOR 2=AES-256-GCM"},
-                     },
-                     "EYERAFRAME v1 LOCKED",
                      "Tap screen or OK to return"
                  );
              }},
