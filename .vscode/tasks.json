@@ -5,6 +5,27 @@
             "label": "PlatformIO: Build CYD-2432S028",
             "type": "shell",
             "command": "pio run -e CYD-2432S028",
+            "windows": {
+                "options": {
+                    "env": {
+                        "PATH": "${env:PATH};${env:USERPROFILE}\\.platformio\\penv\\Scripts"
+                    }
+                }
+            },
+            "osx": {
+                "options": {
+                    "env": {
+                        "PATH": "${env:PATH}:${env:HOME}/.platformio/penv/bin"
+                    }
+                }
+            },
+            "linux": {
+                "options": {
+                    "env": {
+                        "PATH": "${env:PATH}:${env:HOME}/.platformio/penv/bin"
+                    }
+                }
+            },
             "presentation": {
                 "reveal": "always",
                 "panel": "dedicated"
@@ -19,6 +40,27 @@
             "label": "PlatformIO: Upload CYD-2432S028",
             "type": "shell",
             "command": "pio run -e CYD-2432S028 -t upload",
+            "windows": {
+                "options": {
+                    "env": {
+                        "PATH": "${env:PATH};${env:USERPROFILE}\\.platformio\\penv\\Scripts"
+                    }
+                }
+            },
+            "osx": {
+                "options": {
+                    "env": {
+                        "PATH": "${env:PATH}:${env:HOME}/.platformio/penv/bin"
+                    }
+                }
+            },
+            "linux": {
+                "options": {
+                    "env": {
+                        "PATH": "${env:PATH}:${env:HOME}/.platformio/penv/bin"
+                    }
+                }
+            },
             "presentation": {
                 "reveal": "always",
                 "panel": "dedicated"
@@ -30,6 +72,27 @@
             "label": "PlatformIO: Serial Monitor",
             "type": "shell",
             "command": "pio device monitor -b 115200",
+            "windows": {
+                "options": {
+                    "env": {
+                        "PATH": "${env:PATH};${env:USERPROFILE}\\.platformio\\penv\\Scripts"
+                    }
+                }
+            },
+            "osx": {
+                "options": {
+                    "env": {
+                        "PATH": "${env:PATH}:${env:HOME}/.platformio/penv/bin"
+                    }
+                }
+            },
+            "linux": {
+                "options": {
+                    "env": {
+                        "PATH": "${env:PATH}:${env:HOME}/.platformio/penv/bin"
+                    }
+                }
+            },
             "presentation": {
                 "reveal": "always",
                 "panel": "dedicated"
