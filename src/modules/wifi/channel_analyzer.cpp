@@ -9,7 +9,9 @@
 
 #include "core/display.h"
 #include "core/mykeyboard.h"
+#include "core/radio_mem.h"
 #include "core/wifi/wifi_common.h"
+#include "modules/ble/ble_common.h"
 #include "wifi_spectrum.h"
 #include <Arduino.h>
 #include <globals.h>
@@ -47,6 +49,7 @@ static void ca_start_wifi() {
     e = esp_wifi_start();
     if (e != ESP_OK && e != ESP_ERR_WIFI_INIT_STATE)
         Serial.printf("[ChAnalyzer] wifi_start: %s\n", esp_err_to_name(e));
+    esp_wifi_disconnect(); // drop any STA association so channel hopping isn't locked to one channel
     esp_wifi_set_promiscuous(true);
     // Capture every frame type so the airtime estimate reflects real load.
     wifi_promiscuous_filter_t filt = {};
@@ -67,12 +70,21 @@ static void ca_stop_wifi() {
 void channel_analyzer_setup() {
     returnToMenu = false;
 
+    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
+        stopBLEStack();
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (!radioHasMemForWifi()) {
+        displayError("Low RAM: free BLE/SD first", true);
+        return;
+    }
+
     uint8_t load[WifiSpectrumView::CH_MAX] = {0};
     uint8_t peak[WifiSpectrumView::CH_MAX] = {0};
     int8_t rssi[WifiSpectrumView::CH_MAX];
     for (int i = 0; i < WifiSpectrumView::CH_MAX; i++) rssi[i] = -128;
 
-    uint16_t dwell = 350; // ms per channel, adjustable with Up/Down
+    uint16_t dwell = 350; // ms per channel, adjustable with Up/Down or Next/Prev
     int idx = 0;
 
     WifiSpectrumView view;
@@ -91,8 +103,8 @@ void channel_analyzer_setup() {
             returnToMenu = true;
             break;
         }
-        if (check(UpPress) && dwell < 1000) dwell += 100;  // longer dwell = more accurate
-        if (check(DownPress) && dwell > 150) dwell -= 100; // shorter dwell = faster sweep
+        if ((check(UpPress) || check(NextPress)) && dwell < 1000) dwell += 100;
+        if ((check(DownPress) || check(PrevPress)) && dwell > 150) dwell -= 100;
 
         uint8_t ch = CA_CHANNELS[idx];
         esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
@@ -109,6 +121,8 @@ void channel_analyzer_setup() {
                 returnToMenu = true;
                 break;
             }
+            if ((check(UpPress) || check(NextPress)) && dwell < 1000) dwell += 100;
+            if ((check(DownPress) || check(PrevPress)) && dwell > 150) dwell -= 100;
             // Animate while the radio dwells, so the trace glides toward the last
             // measurement instead of snapping channel by channel.
             if (millis() - lastFrame >= 60) {
