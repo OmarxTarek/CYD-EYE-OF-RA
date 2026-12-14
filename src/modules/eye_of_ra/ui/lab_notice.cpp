@@ -2,13 +2,17 @@
 
 #include "core/display.h"
 #include "core/utils.h"
+#include "modules/eye_of_ra/export/sniffer_logger.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include <Arduino.h>
+#include <WiFi.h>
 #include <globals.h>
 
 namespace eye_of_ra {
 
 namespace {
+
+bool gLabConsentAccepted = false;
 
 void drawLabGateButtons(int selectedIdx, int btnX, int btnW, int acceptY, int cancelY, int btnH) {
     const uint16_t pri = bruceConfig.priColor;
@@ -98,10 +102,12 @@ bool showAuthorizedLabNotice() {
             if (tx >= btnX && tx <= btnX + btnW) {
                 if (ty >= acceptY && ty <= acceptY + btnH) {
                     tft.setTextColor(pri, bg);
+                    gLabConsentAccepted = true;
                     return true;
                 }
                 if (ty >= cancelY && ty <= cancelY + btnH) {
                     tft.setTextColor(pri, bg);
+                    gLabConsentAccepted = false;
                     return false;
                 }
             }
@@ -112,7 +118,8 @@ bool showAuthorizedLabNotice() {
         }
         if (check(SelPress)) {
             tft.setTextColor(pri, bg);
-            return selected == 0;
+            gLabConsentAccepted = (selected == 0);
+            return gLabConsentAccepted;
         }
         if (check(EscPress)) {
             tft.setTextColor(pri, bg);
@@ -120,6 +127,11 @@ bool showAuthorizedLabNotice() {
         }
         delay(15);
     }
+}
+
+bool ensureAuthorizedLabNotice() {
+    if (gLabConsentAccepted) { return true; }
+    return showAuthorizedLabNotice();
 }
 
 void showTelemetryScreen(
@@ -199,6 +211,66 @@ void showEyeOfRaAbout() {
         {"HEAP:", String(heapKb) + " KB free"},
     };
     showTelemetryScreen("EYE OF RA // SYSTEM INFO", rows, "READY FOR 3-CYD LAB", "Tap screen or OK to return");
+}
+
+void runWifiSurveyLab() {
+    if (!ensureAuthorizedLabNotice()) { return; }
+
+    displayInfo("Scanning lab Wi-Fi APs...", false);
+    WiFi.mode(WIFI_STA);
+    const int found = WiFi.scanNetworks(false, true);
+    if (found < 0) {
+        displayError("Wi-Fi scan failed", true);
+        return;
+    }
+
+    String topTarget = "none";
+    String topMeta = "-";
+    if (found > 0) {
+        topTarget = WiFi.SSID(0);
+        if (topTarget.isEmpty()) { topTarget = WiFi.BSSIDstr(0); }
+        topMeta = "ch " + String(WiFi.channel(0)) + " | " + String(WiFi.RSSI(0)) + " dBm";
+    }
+    WiFi.scanDelete();
+
+    showTelemetryScreen(
+        "EYE OF RA // WIFI SURVEY",
+        {
+            {"APS :", String(found) + " network(s) found"},
+            {"TOP :", topTarget},
+            {"SIG :", topMeta},
+        },
+        found > 0 ? "PASSIVE SURVEY COMPLETE" : "NO APs DETECTED",
+        "Tap screen or OK to return"
+    );
+}
+
+void runSdStorageCheck() {
+    if (!sdcardMounted) {
+        showTelemetryScreen(
+            "EYE OF RA // SD STORAGE",
+            {
+                {"SD  :", "Not Mounted"},
+                {"PATH:", kRootDir},
+                {"STAT:", "[ SAFE NO-SD FALLBACK ]"},
+            },
+            "INSERT FAT32 MICROSD",
+            "Tap screen or OK to return"
+        );
+        return;
+    }
+
+    const bool dirsOk = ensureCaptureDirs();
+    showTelemetryScreen(
+        "EYE OF RA // SD STORAGE",
+        {
+            {"SD  :", "Mounted (FAT32)"},
+            {"CAP :", dirsOk ? kCapturesDir : "mkdir failed"},
+            {"REP :", dirsOk ? kReportsDir : "mkdir failed"},
+        },
+        dirsOk ? "SD DIRECTORIES READY" : "SD CHECK FAILED",
+        "Tap screen or OK to return"
+    );
 }
 
 } // namespace eye_of_ra

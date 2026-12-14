@@ -18,6 +18,8 @@
 #include "modules/wifi/scan_hosts.h"
 #include "modules/wifi/sniffer.h"
 #include "modules/wifi/wifi_atks.h"
+#include "modules/eye_of_ra/crypto_attack/crypto_link.h"
+#include "modules/eye_of_ra/ui/lab_notice.h"
 
 #ifndef LITE_VERSION
 #include "modules/pwnagotchi/pwnagotchi.h"
@@ -49,16 +51,16 @@ bool showHiddenNetworks = false;
 void WifiMenu::optionsMenu() {
     returnToMenu = false;
     options.clear();
+    options.push_back({"3-CYD Crypto Link", eye_of_ra::runCryptoLinkMenu});
+    options.push_back({"Wi-Fi Survey (Lab)", eye_of_ra::runWifiSurveyLab});
     // Note: WiFi features will cleanly stop WebUI automatically when they start
     // User can navigate menu normally even with WebUI active
     if (!WiFi.isConnected() && !WiFi.AP.started()) {
-        options = {
-            {"Connect to Wifi", lambdaHelper(wifiConnectMenu, WIFI_STA)},
-            {"Start WiFi AP", [=]() {
-                 wifiConnectMenu(WIFI_AP);
-                 displayInfo("pwd: " + bruceConfig.wifiAp.pwd, true);
-             }},
-        };
+        options.push_back({"Connect to Wifi", lambdaHelper(wifiConnectMenu, WIFI_STA)});
+        options.push_back({"Start WiFi AP", [=]() {
+             wifiConnectMenu(WIFI_AP);
+             displayInfo("pwd: " + bruceConfig.wifiAp.pwd, true);
+         }});
     }
     if (WiFi.getMode() != WIFI_MODE_NULL) { options.push_back({"Turn Off WiFi", wifiDisconnect}); }
     if (WiFi.getMode() & WIFI_MODE_STA && WiFi.isConnected()) {

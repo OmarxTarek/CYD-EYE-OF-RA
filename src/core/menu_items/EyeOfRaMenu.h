@@ -5,7 +5,7 @@
 
 class EyeOfRaMenu : public MenuItemInterface {
 public:
-    EyeOfRaMenu() : MenuItemInterface("Eye of Ra") {}
+    EyeOfRaMenu() : MenuItemInterface("EOR") {}
 
     void optionsMenu(void) override;
     void drawIcon(float scale = 1) override;
@@ -16,8 +16,7 @@ public:
     }
 
 private:
-    void wifiSurveyAction();
-    void sdStatusAction();
+    void editUiDisplayMenu();
 };
 
 #endif

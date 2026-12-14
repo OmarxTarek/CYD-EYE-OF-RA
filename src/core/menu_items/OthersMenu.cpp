@@ -17,8 +17,7 @@ void OthersMenu::optionsMenu() {
     options = {
         {"QRCodes",         qrcode_menu},
 #if defined(EYE_OF_RA_LEAN_MENU)
-        {"Lab Notice",      []() { eye_of_ra::showAuthorizedLabNotice(); }},
-        {"About Eye of Ra", eye_of_ra::showEyeOfRaAbout},
+        {"Lab Notice", []() { eye_of_ra::showAuthorizedLabNotice(); }},
 #else
         {"Megalodon",    shark_setup                  },
 

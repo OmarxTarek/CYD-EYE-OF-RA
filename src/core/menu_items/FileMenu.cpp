@@ -6,9 +6,13 @@
 #include "core/wifi/webInterface.h"
 #include "core/connect/file_sharing.h"
 #include "core/connect/serial_commands.h"
+#include "modules/eye_of_ra/export/sd_storage.h"
+#include "modules/eye_of_ra/ui/lab_notice.h"
 
 void FileMenu::optionsMenu() {
     options.clear();
+    options.push_back({"SD Storage Check", eye_of_ra::runSdStorageCheck});
+    options.push_back({"SD Export Manager", eye_of_ra::showSdStorageStatus});
     if (setupSdCard()) options.push_back({"SD Card", [=]() { loopSD(SD); }});
     options.push_back({"LittleFS", [=]() { loopSD(LittleFS); }});
     options.push_back({"WebUI", loopOptionsWebUi});
