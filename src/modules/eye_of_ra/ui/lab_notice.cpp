@@ -216,19 +216,22 @@ void showEyeOfRaAbout() {
 void runWifiSurveyLab() {
     if (!ensureAuthorizedLabNotice()) { return; }
 
-    displayInfo("Scanning lab Wi-Fi APs...", false);
+    displayInfo("Passive Wi-Fi AP scan...", false);
     WiFi.mode(WIFI_STA);
-    const int found = WiFi.scanNetworks(false, true);
+    // Passive beacon listen (passive = true): transmits zero probe/disruptive frames (T-07).
+    const int found = WiFi.scanNetworks(false, true, true, 300);
     if (found < 0) {
         displayError("Wi-Fi scan failed", true);
         return;
     }
 
     String topTarget = "none";
+    String topBssid = "-";
     String topMeta = "-";
     if (found > 0) {
         topTarget = WiFi.SSID(0);
-        if (topTarget.isEmpty()) { topTarget = WiFi.BSSIDstr(0); }
+        topBssid = WiFi.BSSIDstr(0);
+        if (topTarget.isEmpty()) { topTarget = "<Hidden>"; }
         topMeta = "ch " + String(WiFi.channel(0)) + " | " + String(WiFi.RSSI(0)) + " dBm";
     }
     WiFi.scanDelete();
@@ -236,8 +239,9 @@ void runWifiSurveyLab() {
     showTelemetryScreen(
         "EYE OF RA // WIFI SURVEY",
         {
-            {"APS :", String(found) + " network(s) found"},
+            {"APS :", String(found) + " network(s) (0 TX)"},
             {"TOP :", topTarget},
+            {"MAC :", topBssid},
             {"SIG :", topMeta},
         },
         found > 0 ? "PASSIVE SURVEY COMPLETE" : "NO APs DETECTED",

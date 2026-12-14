@@ -348,10 +348,10 @@ void redrawFullScreen(
 
 } // namespace
 
-void runCryptoLinkTransceiverView(uint8_t initialNodeId) {
+void runCryptoLinkTransceiverView(uint8_t initialNodeId, uint8_t channel) {
     EyeRaTransceiver trx;
     trx.setNodeId(initialNodeId);
-    if (!trx.start(kEyeRaDefaultChannel)) {
+    if (!trx.start(channel)) {
         displayError("ESP-NOW init failed", true);
         return;
     }
