@@ -9,8 +9,11 @@
 #include "core/utils.h"
 #include "core/wifi/wifi_common.h" // using common wifisetup
 #include "esp_task_wdt.h"
-#include "webFiles.h"
+#if defined(HAS_TOUCH)
+#include "hal/inputs/touch.h"
+#endif
 #include "modules/eye_of_ra/eye_of_ra.h"
+#include "webFiles.h"
 #include <MD5Builder.h>
 #include <cstddef>
 #include <esp32-hal-psram.h>
@@ -29,6 +32,8 @@ AsyncWebServer *server = nullptr; // initialise webserver
 const char *host = "eyeofra";
 String uploadFolder = "";
 static bool mdnsRunning = false;
+static uint8_t *gScreenBinBuffer = nullptr;
+static size_t gScreenBinBufferSize = 0;
 
 // Generate random token
 String generateToken(int length = 24) {
@@ -45,10 +50,17 @@ String generateToken(int length = 24) {
 void stopWebUi() {
     tft.setLogging(false);
     isWebUIActive = false;
-    server->end();
-    server->~AsyncWebServer();
-    free(server);
-    server = nullptr;
+    if (server) {
+        server->end();
+        server->~AsyncWebServer();
+        free(server);
+        server = nullptr;
+    }
+    if (gScreenBinBuffer) {
+        free(gScreenBinBuffer);
+        gScreenBinBuffer = nullptr;
+        gScreenBinBufferSize = 0;
+    }
     if (mdnsRunning) {
         MDNS.end();
         mdnsRunning = false;
@@ -383,7 +395,7 @@ void serveWebUIFile(
             if (!response->addHeader("Content-Encoding", "gzip")) log_e("Failed to add gzip header");
         }
         if (filename == "index.css" || filename == "index.js") {
-            response->addHeader("Cache-Control", "public, max-age=3600");
+            response->addHeader("Cache-Control", "no-cache");
         }
     }
     request->send(response);
@@ -512,29 +524,52 @@ void configureWebServer() {
     // Get Screen
     server->on("/getscreen", HTTP_GET, [](AsyncWebServerRequest *request) {
         if (checkUserWebAuth(request)) {
-            static uint8_t *screenBinBuffer = nullptr;
-            static size_t screenBinBufferSize = 0;
-
-            if (!screenBinBuffer) {
-                size_t desiredSize = MAX_LOG_ENTRIES * MAX_LOG_SIZE;
-                if (psramFound()) screenBinBuffer = static_cast<uint8_t *>(ps_malloc(desiredSize));
-                if (!screenBinBuffer) screenBinBuffer = static_cast<uint8_t *>(malloc(desiredSize));
-                if (!screenBinBuffer) {
+            const size_t desiredSize = static_cast<size_t>(MAX_LOG_ENTRIES) * MAX_LOG_SIZE + 16;
+            if (!gScreenBinBuffer || gScreenBinBufferSize < desiredSize) {
+                if (gScreenBinBuffer) {
+                    free(gScreenBinBuffer);
+                    gScreenBinBuffer = nullptr;
+                }
+                if (psramFound()) gScreenBinBuffer = static_cast<uint8_t *>(ps_malloc(desiredSize));
+                if (!gScreenBinBuffer) gScreenBinBuffer = static_cast<uint8_t *>(malloc(desiredSize));
+                if (!gScreenBinBuffer) {
+                    gScreenBinBufferSize = 0;
                     request->send(503, "text/plain", "Insufficient memory for screen buffer");
                     return;
                 }
-                screenBinBufferSize = desiredSize;
+                gScreenBinBufferSize = desiredSize;
             }
 
             size_t binSize = 0;
-            tft.getBinLog(screenBinBuffer, binSize);
-            if (binSize > screenBinBufferSize) {
+            tft.getBinLog(gScreenBinBuffer, binSize);
+            if (binSize > gScreenBinBufferSize) {
                 request->send(500, "text/plain", "Screen buffer overflow");
                 return;
             }
-            request->send(200, "application/octet-stream", (const uint8_t *)screenBinBuffer, binSize);
+            AsyncWebServerResponse *resp =
+                request->beginResponse(200, "application/octet-stream", (const uint8_t *)gScreenBinBuffer, binSize);
+            resp->addHeader("Cache-Control", "no-store");
+            request->send(resp);
         }
     });
+
+#if defined(HAS_TOUCH)
+    // Remote Touch Tap from WebUI Device Navigator canvas
+    server->on("/touch", HTTP_POST, [](AsyncWebServerRequest *request) {
+        if (!checkUserWebAuth(request)) { return; }
+        if (request->hasArg("x") && request->hasArg("y")) {
+            const int16_t tx = static_cast<int16_t>(request->arg("x").toInt());
+            const int16_t ty = static_cast<int16_t>(request->arg("y").toInt());
+            wakeUpScreen();
+            BruceTouchPoint tp = {tx, ty, true};
+            hal_touch_apply(tp, false);
+            vTaskDelay(pdMS_TO_TICKS(90));
+            request->send(200, "text/plain", "OK");
+        } else {
+            request->send(400, "text/plain", "Missing x/y");
+        }
+    });
+#endif
 
     // Rename file or folder
     server->on("/rename", HTTP_POST, [](AsyncWebServerRequest *request) {
@@ -567,23 +602,24 @@ void configureWebServer() {
             if (cmnd.startsWith("nav")) {
                 volatile bool *var = &SelPress;
                 if (cmnd.startsWith("nav sel")) var = &SelPress;
-                if (cmnd.startsWith("nav esc")) var = &EscPress;
-                if (cmnd.startsWith("nav up")) var = &UpPress;
-                if (cmnd.startsWith("nav down")) var = &DownPress;
-                if (cmnd.startsWith("nav next")) var = &NextPress;
-                if (cmnd.startsWith("nav prev")) var = &PrevPress;
-                request->send(200, "text/plain", "command " + cmnd + " success");
-                int time;
+                else if (cmnd.startsWith("nav esc")) var = &EscPress;
+                else if (cmnd.startsWith("nav up")) var = &UpPress;
+                else if (cmnd.startsWith("nav down")) var = &DownPress;
+                else if (cmnd.startsWith("nav nextpage")) var = &NextPagePress;
+                else if (cmnd.startsWith("nav prevpage")) var = &PrevPagePress;
+                else if (cmnd.startsWith("nav next")) var = &NextPress;
+                else if (cmnd.startsWith("nav prev")) var = &PrevPress;
+
+                int time = 10;
                 if (cmnd.endsWith("0")) time = cmnd.substring(cmnd.lastIndexOf(' ')).toInt();
-                else time = 10;
-                auto tmp = millis() + time;
-                while (tmp > millis()) {
+                const uint32_t tmp = millis() + static_cast<uint32_t>(time);
+                do {
                     AnyKeyPress = true;
                     SerialCmdPress = true;
                     *var = true;
-                    if (!LongPress) vTaskDelay(pdMS_TO_TICKS(190));
-                    else vTaskDelay(pdMS_TO_TICKS(50));
-                }
+                    vTaskDelay(pdMS_TO_TICKS(LongPress ? 50 : 85));
+                } while (millis() < tmp);
+                request->send(200, "text/plain", "command " + cmnd + " success");
             } else {
                 if (parseSerialCommand(cmnd, false)) {
                     request->send(200, "text/plain", "command " + cmnd + " queued");
@@ -607,7 +643,11 @@ void configureWebServer() {
             String folder = "/";
             if (request->hasArg("folder")) { folder = request->arg("folder"); }
             if (strcmp(request->arg("fs").c_str(), "SD") == 0) {
-                request->send(200, "text/plain", listFiles(SD, folder));
+                if (!sdcardMounted) {
+                    request->send(200, "text/plain", "pa:" + folder + ":0\n");
+                } else {
+                    request->send(200, "text/plain", listFiles(SD, folder));
+                }
             } else {
                 request->send(200, "text/plain", listFiles(LittleFS, folder));
             }
