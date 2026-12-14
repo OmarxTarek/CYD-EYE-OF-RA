@@ -2,99 +2,45 @@
 
 #include "core/display.h"
 #include "core/sd_functions.h"
+#include "core/settings.h"
 #include "core/utils.h"
-#include "modules/ble/ble_common.h"
-#include "modules/eye_of_ra/crypto_attack/crypto_link.h"
-#include "modules/eye_of_ra/export/sniffer_logger.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include "modules/eye_of_ra/ui/lab_notice.h"
-#include <SD.h>
-#include <WiFi.h>
+#include <LittleFS.h>
 #include <globals.h>
 
-namespace {
-
-bool gLabNoticeAccepted = false;
-
-} // namespace
-
 void EyeOfRaMenu::optionsMenu() {
-    if (!gLabNoticeAccepted) {
-        gLabNoticeAccepted = eye_of_ra::showAuthorizedLabNotice();
-        if (!gLabNoticeAccepted) { return; }
-    }
-
     returnToMenu = false;
-    options.clear();
-    options.push_back({"3-CYD Crypto Link", eye_of_ra::runCryptoLinkMenu});
-    options.push_back({"Wi-Fi Survey (Lab)", [this]() { wifiSurveyAction(); }});
-#if !defined(LITE_VERSION)
-    options.push_back({"BLE Discovery", ble_scan});
+    while (!returnToMenu) {
+        options.clear();
+        options.push_back({"Edit UI & Display", [this]() { editUiDisplayMenu(); }});
+        options.push_back({"UI Config Files", []() { loopSD(LittleFS); }});
+        options.push_back({"About Eye of Ra", eye_of_ra::showEyeOfRaAbout});
+        addOptionToMainMenu();
+
+        const int selected = loopOptions(options, MENU_TYPE_SUBMENU, eye_of_ra::kProjectName, 0, false);
+        if (selected < 0 || selected == (int)options.size() - 1) { break; }
+    }
+}
+
+void EyeOfRaMenu::editUiDisplayMenu() {
+    while (true) {
+        std::vector<Option> uiOpts = {
+            {"UI Color",    []() { setUIColor(); }                      },
+            {"UI Theme",    []() { setTheme(); }                        },
+            {"Menu Layout", []() { setMainMenuStyleMenu(); }            },
+            {"Brightness",  []() { setBrightnessMenu(); }               },
+            {"Dim Time",    []() { setDimmerTimeMenu(); }               },
+            {"Orientation", []() { lambdaHelper(gsetRotation, true)(); }},
+#if defined(HAS_RESISTIVE_TOUCH)
+            {"Calibrate Touch", []() { calibrateTouch(); }              },
 #endif
-    options.push_back({"SD Storage Check", [this]() { sdStatusAction(); }});
-    options.push_back({"Lab Notice", []() { gLabNoticeAccepted = eye_of_ra::showAuthorizedLabNotice(); }});
-    options.push_back({"About Eye of Ra", eye_of_ra::showEyeOfRaAbout});
-    addOptionToMainMenu();
+            {"Back",        []() {}                                     },
+        };
 
-    loopOptions(options, MENU_TYPE_SUBMENU, eye_of_ra::kProjectName, 0, false);
-}
-
-void EyeOfRaMenu::wifiSurveyAction() {
-    displayInfo("Scanning lab Wi-Fi APs...", false);
-    WiFi.mode(WIFI_STA);
-    const int found = WiFi.scanNetworks(false, true);
-    if (found < 0) {
-        displayError("Wi-Fi scan failed", true);
-        return;
+        const int selected = loopOptions(uiOpts, MENU_TYPE_SUBMENU, "Edit UI & Display");
+        if (selected < 0 || selected == (int)uiOpts.size() - 1) { return; }
     }
-
-    String topTarget = "none";
-    String topMeta = "-";
-    if (found > 0) {
-        topTarget = WiFi.SSID(0);
-        if (topTarget.isEmpty()) { topTarget = WiFi.BSSIDstr(0); }
-        topMeta = "ch " + String(WiFi.channel(0)) + " | " + String(WiFi.RSSI(0)) + " dBm";
-    }
-    WiFi.scanDelete();
-
-    eye_of_ra::showTelemetryScreen(
-        "EYE OF RA // WIFI SURVEY",
-        {
-            {"APS :", String(found) + " network(s) found"},
-            {"TOP :", topTarget},
-            {"SIG :", topMeta},
-        },
-        found > 0 ? "PASSIVE SURVEY COMPLETE" : "NO APs DETECTED",
-        "Tap screen or OK to return"
-    );
-}
-
-void EyeOfRaMenu::sdStatusAction() {
-    if (!sdcardMounted) {
-        eye_of_ra::showTelemetryScreen(
-            "EYE OF RA // SD STORAGE",
-            {
-                {"SD  :", "Not Mounted"},
-                {"PATH:", eye_of_ra::kRootDir},
-                {"STAT:", "[ SAFE NO-SD FALLBACK ]"},
-            },
-            "INSERT FAT32 MICROSD",
-            "Tap screen or OK to return"
-        );
-        return;
-    }
-
-    const bool dirsOk = eye_of_ra::ensureCaptureDirs();
-    eye_of_ra::showTelemetryScreen(
-        "EYE OF RA // SD STORAGE",
-        {
-            {"SD  :", "Mounted (FAT32)"},
-            {"CAP :", dirsOk ? eye_of_ra::kCapturesDir : "mkdir failed"},
-            {"REP :", dirsOk ? eye_of_ra::kReportsDir : "mkdir failed"},
-        },
-        dirsOk ? "SD DIRECTORIES READY" : "SD CHECK FAILED",
-        "Tap screen or OK to return"
-    );
 }
 
 void EyeOfRaMenu::drawIcon(float scale) {

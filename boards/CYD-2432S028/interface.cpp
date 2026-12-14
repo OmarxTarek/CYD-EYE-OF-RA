@@ -206,12 +206,60 @@ void _setBrightness(uint8_t brightval) { hal_bright_set(TFT_BL, brightval); }
 ** Handles the variables PrevPress, NextPress, SelPress, AnyKeyPress and EscPress
 **********************************************************************/
 void InputHandler(void) {
-    static long d_tmp = 0;
-    if (millis() - d_tmp > 200 || LongPress) {
-        BruceTouchPoint t;
-        if (hal_touch_read(touchCfg(), t)) {
-            d_tmp = millis();
+    // Edge-triggered touch state machine for XPT2046 / CYD touchscreens:
+    // - Fires ONCE immediately on touch-down (1 tap = 1 menu step, never flying).
+    // - Requires 70 ms of continuous non-contact before re-arming (filters resistive lift bounce).
+    // - Only auto-repeats slowly (every 400 ms) after 700 ms of deliberate continuous holding.
+    constexpr unsigned long kReleaseDebounceMs = 70;
+    constexpr unsigned long kHoldRepeatDelayMs = 700;
+    constexpr unsigned long kHoldRepeatIntervalMs = 400;
+    constexpr unsigned long kLongPressDropoutGraceMs = 45;
+
+    static bool s_touchActive = false;
+    static bool s_longPressLatched = false;
+    static unsigned long s_touchStartMs = 0;
+    static unsigned long s_lastRepeatMs = 0;
+    static unsigned long s_lastContactMs = 0;
+    static BruceTouchPoint s_lastPoint{};
+
+    const unsigned long now = millis();
+    BruceTouchPoint t{};
+    const bool touching = hal_touch_read(touchCfg(), t);
+
+    if (touching) {
+        s_lastContactMs = now;
+        s_lastPoint = t;
+
+        if (!s_touchActive) {
+            s_touchActive = true;
+            s_longPressLatched = false;
+            s_touchStartMs = now;
+            s_lastRepeatMs = now;
             hal_touch_apply(t);
+            return;
+        }
+
+        if (LongPress) {
+            // Keep PrevPress alive while display.cpp measures hold-to-exit (>700 ms)
+            s_longPressLatched = true;
+            hal_touch_apply(s_lastPoint);
+            return;
+        }
+
+        if (!s_longPressLatched && (now - s_touchStartMs >= kHoldRepeatDelayMs) &&
+            (now - s_lastRepeatMs >= kHoldRepeatIntervalMs)) {
+            s_lastRepeatMs = now;
+            hal_touch_apply(t);
+        }
+    } else if (s_touchActive) {
+        if (LongPress && (now - s_lastContactMs < kLongPressDropoutGraceMs)) {
+            // Bridge single noisy XPT2046 sample dropouts during a deliberate hold-to-exit
+            hal_touch_apply(s_lastPoint);
+            return;
+        }
+        if (now - s_lastContactMs >= kReleaseDebounceMs) {
+            s_touchActive = false;
+            s_longPressLatched = false;
         }
     }
 }

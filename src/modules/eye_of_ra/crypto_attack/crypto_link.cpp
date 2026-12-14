@@ -5,6 +5,7 @@
 #include "core/utils.h"
 #include "modules/eye_of_ra/export/sniffer_logger.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
+#include "modules/eye_of_ra/ui/lab_notice.h"
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_random.h>
@@ -812,6 +813,7 @@ void runCyd3PassiveSniffer() {
 }
 
 void runCryptoLinkMenu() {
+    if (!ensureAuthorizedLabNotice()) { return; }
     while (true) {
         std::vector<Option> items = {
             {"CYD #1: Sender (TX)",     runCyd1SenderTx     },
