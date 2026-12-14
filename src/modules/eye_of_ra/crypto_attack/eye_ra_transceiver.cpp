@@ -69,7 +69,8 @@ bool EyeRaTransceiver::start(uint8_t channel) {
     _channel = (channel >= 1 && channel <= 13) ? channel : kEyeRaDefaultChannel;
     gActiveChannel = _channel;
 
-    if (!deriveLabPsk(kDefaultLabPassphrase, _psk)) { return false; }
+    if (getActiveLabPsk() == nullptr) { return false; }
+    memcpy(_psk, getActiveLabPsk(), kEyeRaPskLen);
 
     gRxQueue = xQueueCreate(kRxQueueDepth, sizeof(EyeRaQueuedPacket));
     if (gRxQueue == nullptr) { return false; }
@@ -158,7 +159,7 @@ bool EyeRaTransceiver::sendMessage(const char *message, size_t &outWireBytes) {
     const uint16_t nextSeq = static_cast<uint16_t>(_txSeq + 1);
     EyeRaFrame txFrame = {};
     if (!encryptEyeRaMessage(
-            _suite, _nodeId, nextSeq, message, _psk, txFrame, _tamperEnabled
+            _suite, _nodeId, nextSeq, message, getActiveLabPsk(), txFrame, _tamperEnabled
         )) {
         return false;
     }
@@ -223,7 +224,7 @@ bool EyeRaTransceiver::pollReceive(EyeRaCaptureRecord &outRecord, bool &outIsSel
         pkt.wire_bytes,
         pkt.wire_len,
         _rxKeyEnabled,
-        _psk,
+        getActiveLabPsk(),
         pkt.sender_mac,
         pkt.timestamp_ms,
         effectiveRssi,
@@ -255,7 +256,7 @@ bool EyeRaTransceiver::redecodeLastReceived(EyeRaCaptureRecord &outRecord) const
         _lastRawPkt.wire_bytes,
         _lastRawPkt.wire_len,
         _rxKeyEnabled,
-        _psk,
+        getActiveLabPsk(),
         _lastRawPkt.sender_mac,
         _lastRawPkt.timestamp_ms,
         effectiveRssi,

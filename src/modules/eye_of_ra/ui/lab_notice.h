@@ -7,6 +7,7 @@
 namespace eye_of_ra {
 
 bool showAuthorizedLabNotice();
+bool ensureAuthorizedLabNotice();
 
 void showTelemetryScreen(
     const String &headerTitle,
@@ -16,5 +17,7 @@ void showTelemetryScreen(
 );
 
 void showEyeOfRaAbout();
+void runWifiSurveyLab();
+void runSdStorageCheck();
 
 } // namespace eye_of_ra

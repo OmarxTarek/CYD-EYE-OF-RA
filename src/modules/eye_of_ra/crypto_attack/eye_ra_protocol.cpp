@@ -16,7 +16,6 @@ void writeLe16(uint8_t *p, uint16_t val) {
     p[1] = static_cast<uint8_t>((val >> 8) & 0xFFu);
 }
 
-// Minimum 802.11 Mgmt Header (24) + Vendor Action header (1 + 3 + 4 = 8) + Vendor IE header (7) = 39 bytes
 constexpr size_t kMin80211EspNowHeaderLen = 39;
 
 } // namespace
@@ -34,14 +33,18 @@ const char *cipherSuiteToName(CipherSuite suite) {
     }
 }
 
-const char *decryptStatusToLabel(DecryptStatus status) {
+const char *cipherSuiteName(CipherSuite suite) {
+    return cipherSuiteToName(suite);
+}
+
+const char *decryptStatusToLabel(FrameDecryptStatus status) {
     switch (status) {
-        case DecryptStatus::OK_PLAIN: return "PLAIN (UNENCRYPTED)";
-        case DecryptStatus::OK_WEAK_XOR: return "WEAK_XOR RECOVERED";
-        case DecryptStatus::OK_AUTHENTICATED: return "GCM TAG OK";
-        case DecryptStatus::LOCKED_NO_KEY: return "LOCKED (NO KEY)";
-        case DecryptStatus::TAG_INVALID: return "TAG INVALID (TAMPERED)";
-        case DecryptStatus::MALFORMED:
+        case FrameDecryptStatus::OK_PLAIN: return "PLAIN (UNENCRYPTED)";
+        case FrameDecryptStatus::OK_WEAK_XOR: return "WEAK_XOR RECOVERED";
+        case FrameDecryptStatus::OK_AUTHENTICATED: return "GCM TAG OK";
+        case FrameDecryptStatus::LOCKED_NO_KEY: return "LOCKED (NO KEY)";
+        case FrameDecryptStatus::TAG_INVALID: return "TAG INVALID (TAMPERED)";
+        case FrameDecryptStatus::MALFORMED:
         default: return "MALFORMED FRAME";
     }
 }
@@ -71,7 +74,7 @@ size_t serializeEyeRaFrame(const EyeRaFrame &frame, uint8_t *outBuf, size_t outC
     return totalLen;
 }
 
-bool parseEyeRaFrame(const uint8_t *wireBuf, size_t wireLen, EyeRaFrame &outFrame) {
+bool parseEyeRaWireFrame(const uint8_t *wireBuf, size_t wireLen, EyeRaFrame &outFrame) {
     if (wireBuf == nullptr || wireLen < kEyeRaMinWireLen) { return false; }
 
     const uint16_t magic = readLe16(&wireBuf[0]);
@@ -101,6 +104,14 @@ bool parseEyeRaFrame(const uint8_t *wireBuf, size_t wireLen, EyeRaFrame &outFram
     return true;
 }
 
+size_t serializeFrame(const EyeRaFrame &frame, uint8_t *outWire, size_t outCap) {
+    return serializeEyeRaFrame(frame, outWire, outCap);
+}
+
+bool deserializeFrame(const uint8_t *wire, size_t wireLen, EyeRaFrame &outFrame) {
+    return parseEyeRaWireFrame(wire, wireLen, outFrame);
+}
+
 bool extractEyeRaFrom80211Action(
     const uint8_t *raw80211,
     size_t rawLen,
@@ -113,14 +124,10 @@ bool extractEyeRaFrom80211Action(
     if (raw80211 == nullptr || outWireBuf == nullptr) { return false; }
     if (rawLen < kMin80211EspNowHeaderLen + kEyeRaMinWireLen) { return false; }
 
-    // 1. Must be 802.11 Management Action frame (subtype 0xD0)
     if (raw80211[0] != kWifiMgmtActionFrameCtrl) { return false; }
-
-    // 2. Must carry Vendor-Specific Action category (0x7F) and Espressif OUI (18:FE:34) at offset 24..27
     if (raw80211[24] != kWifiVendorActionCategory) { return false; }
     if (memcmp(&raw80211[25], kEspressifOui, sizeof(kEspressifOui)) != 0) { return false; }
 
-    // 3. Locate the ESP-NOW Vendor-Specific IE (0xDD, len, 18:FE:34, 0x04, version) starting at offset 32
     for (size_t pos = 32; pos + 7 + kEyeRaMinWireLen <= rawLen; ++pos) {
         if (raw80211[pos] != kWifiVendorElementId) { continue; }
         const size_t ieLen = raw80211[pos + 1];
@@ -145,7 +152,6 @@ bool extractEyeRaFrom80211Action(
         memcpy(outWireBuf, payload, frameLen);
         outWireLen = frameLen;
         if (outSenderMac != nullptr) {
-            // 802.11 Addr2 (Source Address / Transmitter MAC) sits at bytes 10..15
             memcpy(outSenderMac, &raw80211[10], 6);
         }
         return true;
@@ -187,6 +193,10 @@ void bytesToHex(const uint8_t *data, size_t len, char *outHex, size_t outHexCapa
         outHex[i * 2 + 1] = kHexDigits[data[i] & 0x0Fu];
     }
     outHex[count * 2] = '\0';
+}
+
+void bytesToHexLower(const uint8_t *bytes, size_t len, char *outHex, size_t outCap) {
+    bytesToHex(bytes, len, outHex, outCap);
 }
 
 } // namespace eye_of_ra

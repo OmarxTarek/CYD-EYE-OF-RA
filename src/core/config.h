@@ -69,9 +69,9 @@ public:
 #endif
 
     // Wifi
-    Credential webUI = {"admin", "bruce"};
+    Credential webUI = {"admin", "eyeofra"};
     std::vector<String> webUISessions = {}; // FIFO queue of session tokens
-    WiFiCredential wifiAp = {"BruceNet", "brucenet"};
+    WiFiCredential wifiAp = {"EyeOfRaLab", "eyeofralab"};
     std::map<String, String> wifi = {};
     std::set<String> evilWifiNames = {};
     String wifiMAC = ""; //@IncursioHack
@@ -99,7 +99,7 @@ public:
 
     int colorInverted = DEFAULT_COLOR_INVERTED;
     int mainMenuStyle = MAIN_MENU_GRID;
-    int eyeOfRaUiVersion = 1;
+    int eyeOfRaUiVersion = 2;
     int badUSBBLEKeyboardLayout = 0;
     uint16_t badUSBBLEKeyDelay = 10;
     bool badUSBBLEShowOutput = true;
@@ -107,10 +107,9 @@ public:
     std::vector<String> disabledMenus = {};
 
     std::vector<QrCodeEntry> qrCodes = {
-        {"Bruce AP",   "WIFI:T:WPA;S:BruceNet;P:brucenet;;"},
-        {"Bruce Wiki", "https://github.com/pr3y/Bruce/wiki"},
-        {"Bruce Site", "https://bruce.computer"            },
-        {"Rickroll",   "https://youtu.be/dQw4w9WgXcQ"      }
+        {"EyeOfRa Repo", "https://github.com/OmarxTarek/CYD-EYE-OF-RA"},
+        {"EyeOfRa AP",   "WIFI:T:WPA;S:EyeOfRaLab;P:eyeofralab;;"},
+        {"AXIS Lab",     "EYE OF RA - AUTHORIZED LAB USE ONLY"}
     };
 
     /////////////////////////////////////////////////////////////////////////////////////

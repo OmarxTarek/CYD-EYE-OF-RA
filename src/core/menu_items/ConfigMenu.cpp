@@ -6,6 +6,7 @@
 #include "core/settings.h"
 #include "core/utils.h"
 #include "core/wifi/wifi_common.h"
+#include "modules/eye_of_ra/ui/lab_notice.h"
 #ifdef HAS_RGB_LED
 #include "core/led_control.h"
 #endif
@@ -35,7 +36,7 @@ void ConfigMenu::optionsMenu() {
             {"Power",         [this]() { powerMenu(); }    },
         };
 
-#if !defined(LITE_VERSION)
+#if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER) && !defined(EYE_OF_RA_LEAN_MENU)
         if (!appStoreInstalled()) {
             localOptions.push_back({"Install App Store", []() { installAppStoreJS(); }});
         }
@@ -45,7 +46,11 @@ void ConfigMenu::optionsMenu() {
             localOptions.push_back({"Dev Mode", [this]() { devMenu(); }});
         }
 
+#if defined(EYE_OF_RA_LEAN_MENU)
+        localOptions.push_back({"About Eye of Ra", eye_of_ra::showEyeOfRaAbout});
+#else
         localOptions.push_back({"About", showDeviceInfo});
+#endif
         localOptions.push_back({"Main Menu", []() {}});
 
         int selected = loopOptions(localOptions, MENU_TYPE_SUBMENU, "Config");
@@ -298,6 +303,7 @@ void ConfigMenu::pinsMenu() {
     while (true) {
         std::vector<Option> localOptions = {
             {"I2C Finder",     [this]() { find_i2c_addresses(); }                       },
+#if !defined(EYE_OF_RA_LEAN_MENU)
             {"CC1101 Pins",    [this]() { setSPIPinsMenu(bruceConfigPins.CC1101_bus); } },
             {"NRF24  Pins",    [this]() { setSPIPinsMenu(bruceConfigPins.NRF24_bus); }  },
 #if !defined(LITE_VERSION)
@@ -305,11 +311,14 @@ void ConfigMenu::pinsMenu() {
             {"ST25R3916 Pins", [this]() { setSPIPinsMenu(bruceConfigPins.ST25R_bus); }  },
             {"W5500 Pins",     [this]() { setSPIPinsMenu(bruceConfigPins.W5500_bus); }  },
 #endif
+#endif
             {"SDCard Pins",    [this]() { setSPIPinsMenu(bruceConfigPins.SDCARD_bus); } },
             {"I2C Pins",       [this]() { setI2CPinsMenu(bruceConfigPins.i2c_bus); }    },
             {"UART Pins",      [this]() { setUARTPinsMenu(bruceConfigPins.uart_bus); }  },
+#if !defined(EYE_OF_RA_LEAN_MENU)
             {"GPS Pins",       [this]() { setUARTPinsMenu(bruceConfigPins.gps_bus); }   },
             {"BadUSB Pins",    [this]() { setUARTPinsMenu(bruceConfigPins.badusb_bus); }},
+#endif
 #if defined(HAS_SPEAKER)
             {"Speaker Pins",   []() { setSpeakerPinsMenu(bruceConfigPins.speaker_bus); }},
 #else

@@ -61,14 +61,14 @@ const char *shortSuiteLabel(CipherSuite s) {
     }
 }
 
-uint16_t badgeColorForStatus(DecryptStatus st) {
+uint16_t badgeColorForStatus(FrameDecryptStatus st) {
     switch (st) {
-        case DecryptStatus::OK_AUTHENTICATED: return kColorGreenOk;
-        case DecryptStatus::OK_PLAIN:
-        case DecryptStatus::OK_WEAK_XOR: return kColorYellow;
-        case DecryptStatus::LOCKED_NO_KEY: return kColorAmberLock;
-        case DecryptStatus::TAG_INVALID:
-        case DecryptStatus::MALFORMED:
+        case FrameDecryptStatus::OK_AUTHENTICATED: return kColorGreenOk;
+        case FrameDecryptStatus::OK_PLAIN:
+        case FrameDecryptStatus::OK_WEAK_XOR: return kColorYellow;
+        case FrameDecryptStatus::LOCKED_NO_KEY: return kColorAmberLock;
+        case FrameDecryptStatus::TAG_INVALID:
+        case FrameDecryptStatus::MALFORMED:
         default: return kColorRedAlert;
     }
 }
@@ -299,18 +299,18 @@ void renderTelemetryBox(const ViewState &st, int boxY, int boxH) {
     // Decrypted plaintext or lockout message
     String txtLine;
     uint16_t txtColor = kColorYellowSoft;
-    if (rx.status == DecryptStatus::LOCKED_NO_KEY) {
+    if (rx.status == FrameDecryptStatus::LOCKED_NO_KEY) {
         txtLine = "MSG: <ENCRYPTED - TOGGLE KEY:ON>";
         txtColor = kColorAmberLock;
-    } else if (rx.status == DecryptStatus::TAG_INVALID) {
+    } else if (rx.status == FrameDecryptStatus::TAG_INVALID) {
         txtLine = "MSG: <DROPPED - GCM AUTH TAG FAILED>";
         txtColor = kColorRedAlert;
-    } else if (rx.status == DecryptStatus::MALFORMED) {
+    } else if (rx.status == FrameDecryptStatus::MALFORMED) {
         txtLine = "MSG: <MALFORMED FRAME>";
         txtColor = kColorRedAlert;
     } else {
         txtLine = "MSG: \"" + String(rx.decrypted_text) + "\"";
-        txtColor = (rx.status == DecryptStatus::OK_AUTHENTICATED) ? kColorGreenOk : kColorYellowSoft;
+        txtColor = (rx.status == FrameDecryptStatus::OK_AUTHENTICATED) ? kColorGreenOk : kColorYellowSoft;
     }
     tft.setTextColor(txtColor, bg);
     tft.drawString(truncateText(txtLine, maxLineChars), innerX + 5, divY + 30, 1);

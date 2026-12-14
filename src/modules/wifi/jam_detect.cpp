@@ -9,7 +9,9 @@
 
 #include "core/display.h"
 #include "core/mykeyboard.h"
+#include "core/radio_mem.h"
 #include "core/wifi/wifi_common.h"
+#include "modules/ble/ble_common.h"
 #include "wifi_spectrum.h"
 #include <Arduino.h>
 #include <globals.h>
@@ -89,6 +91,15 @@ static void jd_normalize(const uint16_t *src, uint8_t *dst, uint32_t thr) {
 void jam_detect_setup() {
     returnToMenu = false;
 
+    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
+        stopBLEStack();
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (!radioHasMemForWifi()) {
+        displayError("Low RAM: free BLE/SD first", true);
+        return;
+    }
+
     uint16_t dps[WifiSpectrumView::CH_MAX] = {0};  // last measured deauth/s per channel (latched)
     uint16_t peak[WifiSpectrumView::CH_MAX] = {0}; // peak-hold
     uint8_t lvl[WifiSpectrumView::CH_MAX] = {0};   // dps[] scaled to the 0-100 the view wants
@@ -132,8 +143,8 @@ void jam_detect_setup() {
                 returnToMenu = true;
                 break;
             }
-            if (check(UpPress) && threshold < 250) threshold += 5;
-            if (check(DownPress) && threshold > 5) threshold -= 5;
+            if ((check(UpPress) || check(NextPress)) && threshold < 250) threshold += 5;
+            if ((check(DownPress) || check(PrevPress)) && threshold > 5) threshold -= 5;
 
             // live extrapolated rate for the deauths seen so far this window
             uint32_t live = (uint32_t)jd_deauth * 1000UL / JD_DWELL;

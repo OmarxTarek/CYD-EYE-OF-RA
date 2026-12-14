@@ -10,6 +10,17 @@ namespace eye_of_ra {
 
 namespace {
 
+char gActivePassphrase[65] = "EYE-OF-RA-AXIS-LAB-2026";
+uint8_t gActivePsk[kEyeRaPskLen] = {};
+bool gPskInitialized = false;
+
+void ensureDefaultPsk() {
+    if (!gPskInitialized) {
+        (void)deriveLabPsk(gActivePassphrase, gActivePsk);
+        gPskInitialized = true;
+    }
+}
+
 void serializeHeaderAad(const EyeRaWireHeader &hdr, uint8_t outAad[kEyeRaHeaderLen]) {
     outAad[0] = static_cast<uint8_t>(hdr.magic & 0xFFu);
     outAad[1] = static_cast<uint8_t>((hdr.magic >> 8) & 0xFFu);
@@ -36,17 +47,39 @@ void sanitizePrintableText(const uint8_t *src, size_t len, char *dst, size_t dst
 
 } // namespace
 
-bool deriveLabPsk(const char *passphrase, uint8_t outPsk[kEyeRaPskLen]) {
-    if (passphrase == nullptr || outPsk == nullptr) { return false; }
+bool deriveLabPsk(const char *passphrase, uint8_t outKey[kEyeRaPskLen]) {
+    if (passphrase == nullptr || outKey == nullptr) { return false; }
     const size_t len = strlen(passphrase);
     if (len == 0) { return false; }
 
     return mbedtls_sha256(
                reinterpret_cast<const unsigned char *>(passphrase),
                len,
-               outPsk,
-               0 /* SHA-256 (not SHA-224) */
+               outKey,
+               0
            ) == 0;
+}
+
+bool setLabPassphrase(const char *passphrase) {
+    if (passphrase == nullptr || passphrase[0] == '\0') { return false; }
+    uint8_t derived[kEyeRaPskLen] = {};
+    if (!deriveLabPsk(passphrase, derived)) { return false; }
+
+    strncpy(gActivePassphrase, passphrase, sizeof(gActivePassphrase) - 1);
+    gActivePassphrase[sizeof(gActivePassphrase) - 1] = '\0';
+    memcpy(gActivePsk, derived, kEyeRaPskLen);
+    gPskInitialized = true;
+    return true;
+}
+
+const char *getLabPassphrase() {
+    ensureDefaultPsk();
+    return gActivePassphrase;
+}
+
+const uint8_t *getActiveLabPsk() {
+    ensureDefaultPsk();
+    return gActivePsk;
 }
 
 bool encryptEyeRaFrame(
@@ -59,12 +92,10 @@ bool encryptEyeRaFrame(
     EyeRaFrame &outFrame,
     bool injectTamperBit
 ) {
-    if (plaintext == nullptr || plaintextLen == 0 || plaintextLen > kEyeRaMaxCiphertextLen) {
-        return false;
-    }
-    if (suite == CipherSuite::AES_256_GCM && psk == nullptr) {
-        return false;
-    }
+    if (plaintext == nullptr || plaintextLen == 0) { return false; }
+    if (plaintextLen > kEyeRaMaxCiphertextLen) { plaintextLen = kEyeRaMaxCiphertextLen; }
+
+    const uint8_t *activeKey = (psk != nullptr) ? psk : getActiveLabPsk();
 
     memset(&outFrame, 0, sizeof(outFrame));
     outFrame.header.magic = kEyeRaMagic;
@@ -78,7 +109,7 @@ bool encryptEyeRaFrame(
     switch (suite) {
         case CipherSuite::PLAIN: {
             memcpy(outFrame.ciphertext, plaintext, plaintextLen);
-            if (injectTamperBit) { flipCiphertextTamperBit(outFrame); }
+            if (injectTamperBit) { outFrame.ciphertext[0] ^= 0x01u; }
             return true;
         }
 
@@ -86,7 +117,7 @@ bool encryptEyeRaFrame(
             for (size_t i = 0; i < plaintextLen; ++i) {
                 outFrame.ciphertext[i] = plaintext[i] ^ kWeakXorKey[i % sizeof(kWeakXorKey)];
             }
-            if (injectTamperBit) { flipCiphertextTamperBit(outFrame); }
+            if (injectTamperBit) { outFrame.ciphertext[0] ^= 0x01u; }
             return true;
         }
 
@@ -99,7 +130,7 @@ bool encryptEyeRaFrame(
             mbedtls_gcm_context gcm;
             mbedtls_gcm_init(&gcm);
 
-            int rc = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, psk, 256);
+            int rc = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, activeKey, 256);
             if (rc == 0) {
                 rc = mbedtls_gcm_crypt_and_tag(
                     &gcm,
@@ -118,7 +149,7 @@ bool encryptEyeRaFrame(
             mbedtls_gcm_free(&gcm);
 
             if (rc != 0) { return false; }
-            if (injectTamperBit) { flipCiphertextTamperBit(outFrame); }
+            if (injectTamperBit) { outFrame.ciphertext[0] ^= 0x01u; }
             return true;
         }
 
@@ -150,6 +181,18 @@ bool encryptEyeRaMessage(
     );
 }
 
+bool buildEncryptedFrame(
+    CipherSuite suite,
+    uint8_t senderId,
+    uint16_t seq,
+    const char *plaintext,
+    bool tamperBit,
+    const uint8_t psk[EYE_RA_PSK_LEN],
+    EyeRaFrame &outFrame
+) {
+    return encryptEyeRaMessage(suite, senderId, seq, plaintext, psk, outFrame, tamperBit);
+}
+
 void flipCiphertextTamperBit(EyeRaFrame &frame) {
     if (frame.header.ciphertext_len > 0) {
         frame.ciphertext[0] ^= 0x01u;
@@ -157,7 +200,7 @@ void flipCiphertextTamperBit(EyeRaFrame &frame) {
     }
 }
 
-DecryptStatus decryptEyeRaFrame(
+FrameDecryptStatus decryptEyeRaFrame(
     const EyeRaFrame &frame,
     bool keyEnabled,
     const uint8_t psk[kEyeRaPskLen],
@@ -177,12 +220,13 @@ DecryptStatus decryptEyeRaFrame(
     if (frame.header.magic != kEyeRaMagic || frame.header.version != kEyeRaVersion ||
         !isValidCipherSuite(frame.header.suite_id) || frame.header.ciphertext_len == 0 ||
         frame.header.ciphertext_len > kEyeRaMaxCiphertextLen) {
-        outRecord.status = DecryptStatus::MALFORMED;
+        outRecord.status = FrameDecryptStatus::MALFORMED;
         return outRecord.status;
     }
 
     const uint16_t ctLen = frame.header.ciphertext_len;
     const CipherSuite suite = static_cast<CipherSuite>(frame.header.suite_id);
+    const uint8_t *activeKey = (psk != nullptr) ? psk : getActiveLabPsk();
 
     outRecord.sender_id = frame.header.sender_id;
     outRecord.flags = frame.header.flags;
@@ -196,8 +240,8 @@ DecryptStatus decryptEyeRaFrame(
             sanitizePrintableText(
                 frame.ciphertext, ctLen, outRecord.decrypted_text, sizeof(outRecord.decrypted_text)
             );
-            outRecord.tag_valid = false;
-            outRecord.status = DecryptStatus::OK_PLAIN;
+            outRecord.tag_valid = true;
+            outRecord.status = FrameDecryptStatus::OK_PLAIN;
             return outRecord.status;
         }
 
@@ -209,21 +253,19 @@ DecryptStatus decryptEyeRaFrame(
             sanitizePrintableText(
                 recovered, ctLen, outRecord.decrypted_text, sizeof(outRecord.decrypted_text)
             );
-            outRecord.tag_valid = false;
-            outRecord.status = DecryptStatus::OK_WEAK_XOR;
+            outRecord.tag_valid = true;
+            outRecord.status = FrameDecryptStatus::OK_WEAK_XOR;
             return outRecord.status;
         }
 
         case CipherSuite::AES_256_GCM: {
-            if (!keyEnabled || psk == nullptr) {
+            if (!keyEnabled || activeKey == nullptr) {
                 outRecord.tag_valid = false;
                 outRecord.decrypted_text[0] = '\0';
-                outRecord.status = DecryptStatus::LOCKED_NO_KEY;
+                outRecord.status = FrameDecryptStatus::LOCKED_NO_KEY;
                 return outRecord.status;
             }
 
-            // Reconstruct the AAD header. Note: if flipCiphertextTamperBit() mutated flags after
-            // encryption, both ciphertext AND AAD detect tampering via GCM authentication failure.
             uint8_t aad[kEyeRaHeaderLen];
             serializeHeaderAad(frame.header, aad);
 
@@ -233,7 +275,7 @@ DecryptStatus decryptEyeRaFrame(
             mbedtls_gcm_context gcm;
             mbedtls_gcm_init(&gcm);
 
-            int rc = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, psk, 256);
+            int rc = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, activeKey, 256);
             if (rc == 0) {
                 rc = mbedtls_gcm_auth_decrypt(
                     &gcm,
@@ -254,7 +296,7 @@ DecryptStatus decryptEyeRaFrame(
                 memset(plainBuf, 0, sizeof(plainBuf));
                 outRecord.tag_valid = false;
                 outRecord.decrypted_text[0] = '\0';
-                outRecord.status = DecryptStatus::TAG_INVALID;
+                outRecord.status = FrameDecryptStatus::TAG_INVALID;
                 return outRecord.status;
             }
 
@@ -262,17 +304,17 @@ DecryptStatus decryptEyeRaFrame(
                 plainBuf, ctLen, outRecord.decrypted_text, sizeof(outRecord.decrypted_text)
             );
             outRecord.tag_valid = true;
-            outRecord.status = DecryptStatus::OK_AUTHENTICATED;
+            outRecord.status = FrameDecryptStatus::OK_AUTHENTICATED;
             return outRecord.status;
         }
 
         default:
-            outRecord.status = DecryptStatus::MALFORMED;
+            outRecord.status = FrameDecryptStatus::MALFORMED;
             return outRecord.status;
     }
 }
 
-DecryptStatus decodeEyeRaWirePacket(
+FrameDecryptStatus decodeEyeRaWirePacket(
     const uint8_t *wireBuf,
     size_t wireLen,
     bool keyEnabled,
@@ -284,14 +326,14 @@ DecryptStatus decodeEyeRaWirePacket(
     EyeRaCaptureRecord &outRecord
 ) {
     EyeRaFrame parsed;
-    if (!parseEyeRaFrame(wireBuf, wireLen, parsed)) {
+    if (!parseEyeRaWireFrame(wireBuf, wireLen, parsed)) {
         memset(&outRecord, 0, sizeof(outRecord));
         outRecord.timestamp_ms = timestampMs;
         outRecord.rssi = rssi;
         outRecord.channel = channel;
         if (senderMac != nullptr) { memcpy(outRecord.sender_mac, senderMac, 6); }
         formatMacAddress(senderMac, outRecord.sender_mac_str);
-        outRecord.status = DecryptStatus::MALFORMED;
+        outRecord.status = FrameDecryptStatus::MALFORMED;
         return outRecord.status;
     }
 
@@ -300,11 +342,60 @@ DecryptStatus decodeEyeRaWirePacket(
     );
 }
 
+bool decodeFrame(
+    const EyeRaFrame &frame,
+    const uint8_t senderMac[6],
+    int8_t rssi,
+    uint32_t timestampMs,
+    bool pskEnabled,
+    const uint8_t psk[EYE_RA_PSK_LEN],
+    EyeRaDecodedRecord &outRecord
+) {
+    EyeRaCaptureRecord cap = {};
+    const FrameDecryptStatus st = decryptEyeRaFrame(
+        frame, pskEnabled, psk, senderMac, timestampMs, rssi, EYE_RA_DEFAULT_CHANNEL, cap
+    );
+    if (st == FrameDecryptStatus::MALFORMED) { return false; }
+
+    memset(&outRecord, 0, sizeof(outRecord));
+    outRecord.timestamp_ms = cap.timestamp_ms;
+    memcpy(outRecord.sender_mac, cap.sender_mac, 6);
+    memcpy(outRecord.sender_mac_str, cap.sender_mac_str, sizeof(outRecord.sender_mac_str));
+    outRecord.sender_id = cap.sender_id;
+    outRecord.seq = cap.msg_seq;
+    outRecord.suite = cap.suite;
+    outRecord.flags = cap.flags;
+    outRecord.rssi = cap.rssi;
+    outRecord.ciphertext_len = cap.ciphertext_len;
+    outRecord.tag_valid = cap.tag_valid;
+    strncpy(outRecord.status_banner, decryptStatusToLabel(st), sizeof(outRecord.status_banner) - 1);
+    memcpy(outRecord.cipher_hex, cap.cipher_hex, sizeof(outRecord.cipher_hex));
+    memcpy(outRecord.decrypted_text, cap.decrypted_text, sizeof(outRecord.decrypted_text));
+
+    switch (st) {
+        case FrameDecryptStatus::OK_AUTHENTICATED:
+            outRecord.tag_state = TagVerifyState::VALID;
+            break;
+        case FrameDecryptStatus::LOCKED_NO_KEY:
+            outRecord.tag_state = TagVerifyState::LOCKED_NO_KEY;
+            break;
+        case FrameDecryptStatus::TAG_INVALID:
+            outRecord.tag_state = TagVerifyState::INVALID_TAMPERED;
+            break;
+        case FrameDecryptStatus::OK_PLAIN:
+        case FrameDecryptStatus::OK_WEAK_XOR:
+        default:
+            outRecord.tag_state = TagVerifyState::NOT_APPLICABLE;
+            break;
+    }
+    return true;
+}
+
 CryptoSelfTestReport runEyeRaCryptoSelfTest() {
     CryptoSelfTestReport report = {};
 
     uint8_t psk[kEyeRaPskLen] = {};
-    report.psk_ok = deriveLabPsk(kDefaultLabPassphrase, psk);
+    report.psk_ok = deriveLabPsk(getLabPassphrase(), psk);
 
     static constexpr const char *kSampleMsg = "EyeOfRa Lab Test #1";
     static constexpr uint8_t kTestMac[6] = {0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33};
@@ -316,20 +407,20 @@ CryptoSelfTestReport runEyeRaCryptoSelfTest() {
     // 1. PLAIN round-trip
     if (encryptEyeRaMessage(CipherSuite::PLAIN, kNodeSenderTx, 1, kSampleMsg, psk, txFrame)) {
         const size_t n = serializeEyeRaFrame(txFrame, wireBuf, sizeof(wireBuf));
-        const DecryptStatus st = decodeEyeRaWirePacket(
+        const FrameDecryptStatus st = decodeEyeRaWirePacket(
             wireBuf, n, false, nullptr, kTestMac, millis(), -45, kEyeRaDefaultChannel, rec
         );
-        report.plain_ok = (st == DecryptStatus::OK_PLAIN) &&
+        report.plain_ok = (st == FrameDecryptStatus::OK_PLAIN) &&
                           (strcmp(rec.decrypted_text, kSampleMsg) == 0);
     }
 
     // 2. WEAK_XOR round-trip
     if (encryptEyeRaMessage(CipherSuite::WEAK_XOR, kNodeSenderTx, 2, kSampleMsg, psk, txFrame)) {
         const size_t n = serializeEyeRaFrame(txFrame, wireBuf, sizeof(wireBuf));
-        const DecryptStatus st = decodeEyeRaWirePacket(
+        const FrameDecryptStatus st = decodeEyeRaWirePacket(
             wireBuf, n, false, nullptr, kTestMac, millis(), -45, kEyeRaDefaultChannel, rec
         );
-        report.weak_xor_ok = (st == DecryptStatus::OK_WEAK_XOR) &&
+        report.weak_xor_ok = (st == FrameDecryptStatus::OK_WEAK_XOR) &&
                              (strcmp(rec.decrypted_text, kSampleMsg) == 0);
     }
 
@@ -338,41 +429,38 @@ CryptoSelfTestReport runEyeRaCryptoSelfTest() {
         encryptEyeRaMessage(CipherSuite::AES_256_GCM, kNodeSenderTx, 3, kSampleMsg, psk, txFrame)) {
         const size_t n = serializeEyeRaFrame(txFrame, wireBuf, sizeof(wireBuf));
 
-        // 3a. Key OFF -> LOCKED_NO_KEY with empty decrypted_text
-        const DecryptStatus lockedSt = decodeEyeRaWirePacket(
+        const FrameDecryptStatus lockedSt = decodeEyeRaWirePacket(
             wireBuf, n, false, psk, kTestMac, millis(), -45, kEyeRaDefaultChannel, rec
         );
-        report.locked_no_key_ok = (lockedSt == DecryptStatus::LOCKED_NO_KEY) &&
+        report.locked_no_key_ok = (lockedSt == FrameDecryptStatus::LOCKED_NO_KEY) &&
                                   !rec.tag_valid && (rec.decrypted_text[0] == '\0');
 
-        // 3b. Key ON -> OK_AUTHENTICATED + exact plaintext match
-        const DecryptStatus authSt = decodeEyeRaWirePacket(
+        const FrameDecryptStatus authSt = decodeEyeRaWirePacket(
             wireBuf, n, true, psk, kTestMac, millis(), -45, kEyeRaDefaultChannel, rec
         );
-        report.aes_gcm_ok = (authSt == DecryptStatus::OK_AUTHENTICATED) && rec.tag_valid &&
+        report.aes_gcm_ok = (authSt == FrameDecryptStatus::OK_AUTHENTICATED) && rec.tag_valid &&
                             (strcmp(rec.decrypted_text, kSampleMsg) == 0);
 
-        // 3c. Flip 1 ciphertext bit in transit -> TAG_INVALID rejection
         uint8_t tamperedWire[kEyeRaMaxWireLen];
         memcpy(tamperedWire, wireBuf, n);
         tamperedWire[kEyeRaHeaderLen] ^= 0x01u;
-        const DecryptStatus tamperSt = decodeEyeRaWirePacket(
+        const FrameDecryptStatus tamperSt = decodeEyeRaWirePacket(
             tamperedWire, n, true, psk, kTestMac, millis(), -45, kEyeRaDefaultChannel, rec
         );
-        report.tamper_reject_ok = (tamperSt == DecryptStatus::TAG_INVALID) && !rec.tag_valid &&
+        report.tamper_reject_ok = (tamperSt == FrameDecryptStatus::TAG_INVALID) && !rec.tag_valid &&
                                   (rec.decrypted_text[0] == '\0');
 
         // 4. Synthetic 802.11 ESP-NOW Action frame extraction + non-0x5241 rejection (T-11)
         uint8_t raw80211[39 + kEyeRaMaxWireLen] = {};
         raw80211[0] = kWifiMgmtActionFrameCtrl;
-        memcpy(&raw80211[10], kTestMac, 6); // Addr2 (SA)
+        memcpy(&raw80211[10], kTestMac, 6);
         raw80211[24] = kWifiVendorActionCategory;
         memcpy(&raw80211[25], kEspressifOui, 3);
         raw80211[32] = kWifiVendorElementId;
         raw80211[33] = static_cast<uint8_t>(5 + n);
         memcpy(&raw80211[34], kEspressifOui, 3);
         raw80211[37] = kEspNowVendorType;
-        raw80211[38] = 0x01; // ESP-NOW v1
+        raw80211[38] = 0x01;
         memcpy(&raw80211[39], wireBuf, n);
 
         uint8_t extractedWire[kEyeRaMaxWireLen] = {};
@@ -382,7 +470,6 @@ CryptoSelfTestReport runEyeRaCryptoSelfTest() {
             raw80211, 39 + n, extractedWire, sizeof(extractedWire), extractedLen, extractedMac
         );
 
-        // Unrelated ESP-NOW payload (corrupt magic) must be ignored
         raw80211[39] = 0x00;
         size_t ignoredLen = 0;
         const bool rejectedForeign = !extractEyeRaFrom80211Action(
