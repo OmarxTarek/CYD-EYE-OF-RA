@@ -1,4 +1,6 @@
 #include "core/main_menu.h"
+#include "modules/eye_of_ra/eye_of_ra.h"
+#include "modules/eye_of_ra/ui/logo_bits.h"
 #include <globals.h>
 
 #include "core/bus_HAL.h"
@@ -271,16 +273,53 @@ void begin_tft() {
  **  Draw boot screen
  *********************************************************************/
 void boot_screen() {
+    // Use full physical TFT dimensions (320x240 on CYD) — no touch footer is shown during boot.
+    const int16_t screenW = tft.width();
+    const int16_t screenH = tft.height();
+
+    tft.fillScreen(eye_of_ra::kColorBg);
+    tft.drawPixel(0, 0, eye_of_ra::kColorBg);
+
+    // docs/assets/ascii-art.svg uses monospace cells (9.6 x 16 = 1:1.67 aspect ratio).
+    // On 320x240 CYD, cellW=2 x cellH=3 draws the 113x66 logo at 226x198 px (82% of screen height)
+    // in its natural circular proportion, leaving room for a compact "EYE OF RA" label underneath.
+    const int16_t cellW = (screenW >= eye_of_ra::kEyeLogoCols * 2) ? 2 : 1;
+    const int16_t cellH = (screenH >= eye_of_ra::kEyeLogoRows * 3 + 36) ? 3
+                        : (screenH >= eye_of_ra::kEyeLogoRows * 2 + 28) ? 2
+                                                                         : 1;
+    const int16_t logoW = eye_of_ra::kEyeLogoCols * cellW;
+    const int16_t logoH = eye_of_ra::kEyeLogoRows * cellH;
+    const int16_t logoX = (screenW - logoW) / 2;
+    const int16_t logoY = (screenH >= logoH + 36) ? 4 : 2;
+
+    uint32_t bitIdx = 0;
+    for (int16_t r = 0; r < eye_of_ra::kEyeLogoRows; ++r) {
+        const int16_t py = logoY + r * cellH;
+        for (int16_t c = 0; c < eye_of_ra::kEyeLogoCols; ++c) {
+            const uint8_t packed = pgm_read_byte(&eye_of_ra::kEyeLogoPacked[bitIdx >> 2]);
+            const uint8_t shade = (packed >> ((bitIdx & 0x03) << 1)) & 0x03;
+            ++bitIdx;
+            if (shade != 0) {
+                tft.fillRect(logoX + c * cellW, py, cellW, cellH, eye_of_ra::kEyeLogoShades[shade]);
+            }
+        }
+    }
+
+    // Compact "EYE OF RA" title + version underneath the full-size logo
+    const int16_t titleY = logoY + logoH + 4;
+    tft.setTextColor(eye_of_ra::kColorYellow, eye_of_ra::kColorBg);
+    tft.setTextSize(FM);
+    tft.drawCentreString("E Y E   O F   R A", screenW / 2, titleY, 1);
+
+    const int16_t subY = titleY + 18;
+    if (subY + 8 <= screenH) {
+        tft.setTextSize(FP);
+        tft.setTextColor(eye_of_ra::kColorYellowSec, eye_of_ra::kColorBg);
+        tft.drawCentreString(
+            String("v") + eye_of_ra::kVersion + " // AUTHORIZED LAB USE ONLY", screenW / 2, subY, 1
+        );
+    }
     tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
-    tft.setTextSize(FM);
-    tft.drawPixel(0, 0, bruceConfig.bgColor);
-    tft.drawCentreString("Bruce", tftWidth / 2, 10, 1);
-    tft.setTextSize(FP);
-    tft.drawCentreString(BRUCE_VERSION, tftWidth / 2, 25, 1);
-    tft.setTextSize(FM);
-    tft.drawCentreString(
-        "PREDATORY FIRMWARE", tftWidth / 2, tftHeight + 2, 1
-    ); // will draw outside the screen on non touch devices
 }
 
 /*********************************************************************
@@ -289,7 +328,7 @@ void boot_screen() {
  *********************************************************************/
 void boot_screen_anim() {
     boot_screen();
-    int i = millis();
+    const unsigned long startMs = millis();
     // checks for boot.jpg in SD and LittleFS for customization
     int boot_img = 0;
     bool drawn = false;
@@ -301,73 +340,44 @@ void boot_screen_anim() {
     else if (boot_img == 0 && LittleFS.exists("/boot.gif")) boot_img = 4;
     if (bruceConfig.theme.boot_img) boot_img = 5; // override others
 
-    tft.drawPixel(0, 0, 0);       // Forces back communication with TFT, to avoid ghosting
-                                  // Start image loop
-    while (millis() < i + 7000) { // boot image lasts for 5 secs
-        if ((millis() - i > 2000) && !drawn) {
-            tft.fillRect(0, 45, tftWidth, tftHeight - 45, bruceConfig.bgColor);
-            if (boot_img > 0 && !drawn) {
-                tft.fillScreen(bruceConfig.bgColor);
-                if (boot_img == 5) {
-                    drawImg(
-                        *bruceConfig.themeFS(),
-                        bruceConfig.getThemeItemImg(bruceConfig.theme.paths.boot_img),
-                        0,
-                        0,
-                        true,
-                        3600
-                    );
-                    Serial.println("Image from SD theme");
-                } else if (boot_img == 1) {
-                    drawImg(SD, "/boot.jpg", 0, 0, true);
-                    Serial.println("Image from SD");
-                } else if (boot_img == 2) {
-                    drawImg(LittleFS, "/boot.jpg", 0, 0, true);
-                    Serial.println("Image from LittleFS");
-                } else if (boot_img == 3) {
-                    drawImg(SD, "/boot.gif", 0, 0, true, 3600);
-                    Serial.println("Image from SD");
-                } else if (boot_img == 4) {
-                    drawImg(LittleFS, "/boot.gif", 0, 0, true, 3600);
-                    Serial.println("Image from LittleFS");
-                }
-                tft.drawPixel(0, 0, 0); // Forces back communication with TFT, to avoid ghosting
+    tft.drawPixel(0, 0, 0); // Forces back communication with TFT, to avoid ghosting
+    const unsigned long bootDurationMs = boot_img > 0 ? 5000UL : 3500UL;
+    while (millis() - startMs < bootDurationMs) {
+        if (boot_img > 0 && (millis() - startMs > 1200UL) && !drawn) {
+            tft.fillScreen(bruceConfig.bgColor);
+            if (boot_img == 5) {
+                drawImg(
+                    *bruceConfig.themeFS(),
+                    bruceConfig.getThemeItemImg(bruceConfig.theme.paths.boot_img),
+                    0,
+                    0,
+                    true,
+                    3600
+                );
+                Serial.println("Image from SD theme");
+            } else if (boot_img == 1) {
+                drawImg(SD, "/boot.jpg", 0, 0, true);
+                Serial.println("Image from SD");
+            } else if (boot_img == 2) {
+                drawImg(LittleFS, "/boot.jpg", 0, 0, true);
+                Serial.println("Image from LittleFS");
+            } else if (boot_img == 3) {
+                drawImg(SD, "/boot.gif", 0, 0, true, 3600);
+                Serial.println("Image from SD");
+            } else if (boot_img == 4) {
+                drawImg(LittleFS, "/boot.gif", 0, 0, true, 3600);
+                Serial.println("Image from LittleFS");
             }
+            tft.drawPixel(0, 0, 0); // Forces back communication with TFT, to avoid ghosting
             drawn = true;
         }
-#if !defined(LITE_VERSION)
-        if (!boot_img && (millis() - i > 2200) && (millis() - i) < 2700)
-            tft.drawRect(2 * tftWidth / 3, tftHeight / 2, 2, 2, bruceConfig.priColor);
-        if (!boot_img && (millis() - i > 2700) && (millis() - i) < 2900)
-            tft.fillRect(0, 45, tftWidth, tftHeight - 45, bruceConfig.bgColor);
-        if (!boot_img && (millis() - i > 2900) && (millis() - i) < 3400)
-            tft.drawXBitmap(
-                2 * tftWidth / 3 - 30,
-                5 + tftHeight / 2,
-                bruce_small_bits,
-                bruce_small_width,
-                bruce_small_height,
-                bruceConfig.bgColor,
-                bruceConfig.priColor
-            );
-        if (!boot_img && (millis() - i > 3400) && (millis() - i) < 3600) tft.fillScreen(bruceConfig.bgColor);
-        if (!boot_img && (millis() - i > 3600))
-            tft.drawXBitmap(
-                (tftWidth - 238) / 2,
-                (tftHeight - 133) / 2,
-                bits,
-                bits_width,
-                bits_height,
-                bruceConfig.bgColor,
-                bruceConfig.priColor
-            );
-#endif
-        if (check(AnyKeyPress)) // If any key or M5 key is pressed, it'll jump the boot screen
+        if (check(AnyKeyPress)) // If any key or touch is pressed, jump the boot screen
         {
             tft.fillScreen(bruceConfig.bgColor);
             delay(10);
             return;
         }
+        delay(10);
     }
 
     // Clear splashscreen
