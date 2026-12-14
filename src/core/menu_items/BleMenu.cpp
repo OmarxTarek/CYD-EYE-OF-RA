@@ -5,6 +5,7 @@
 #include "modules/ble/ble_common.h"
 #include "modules/ble/ble_ninebot.h"
 #include "modules/ble/ble_spam.h"
+#include "modules/eye_of_ra/export/sd_storage.h"
 #if !defined(LITE_VERSION)
 #include "modules/ble/BLE_Suite.h"
 #else
@@ -42,6 +43,7 @@ void BleMenu::optionsMenu() {
 #else
     options.push_back({"BLE Sniffer", [=]() { BLE_SnifferMenu(); }});
 #endif
+    options.push_back({"SD Export Status", eye_of_ra::showSdStorageStatus});
     addOptionToMainMenu();
 
     loopOptions(options, MENU_TYPE_SUBMENU, "Bluetooth", 0, false);

@@ -6,6 +6,7 @@
 #include "core/wifi/wifi_common.h"
 #include "esp_mac.h"
 #include "modules/badusb_ble/ducky_typer.h"
+#include "modules/eye_of_ra/export/ble_export.h"
 #if !defined(LITE_VERSION)
 #include "BLE_Suite.h"
 #endif
@@ -79,6 +80,7 @@ void ble_info(const String &name, const String &address, const String &signal) {
     delay(300);
     while (!check(SelPress)) {
         while (!check(SelPress)) { yield(); }
+        eye_of_ra::showBleDeviceExportPrompt({name, address, signal.toInt()});
         returnToMenu = true;
         break;
     }
@@ -197,11 +199,13 @@ void ble_scan() {
 
     pBLEScan->clearResults();
 
+    std::vector<eye_of_ra::BleScanDevice> scannedDevices;
     try {
         BLEScanResults foundDevices = pBLEScan->getResults(scanTime * 1000, false);
         int deviceCount = foundDevices.getCount();
         int processedCount = 0;
         int maxToProcess = min(deviceCount, MAX_DISPLAY_DEVICES);
+        scannedDevices.reserve(maxToProcess);
 
         for (int i = 0; i < maxToProcess && processedCount < MAX_DISPLAY_DEVICES; i++) {
             const NimBLEAdvertisedDevice *advertisedDevice = foundDevices.getDevice(i);
@@ -210,17 +214,18 @@ void ble_scan() {
             String bt_title = "";
             String bt_name;
             String bt_address;
-            String bt_signal;
+            const int rssi = advertisedDevice->getRSSI();
+            String bt_signal = String(rssi);
 
             bt_name = advertisedDevice->getName().c_str();
             bt_address = advertisedDevice->getAddress().toString().c_str();
-            bt_signal = String(advertisedDevice->getRSSI());
 
             if (bt_name.isEmpty()) bt_name = "<no name>";
             else bt_title = bt_name;
             if (bt_title.isEmpty()) bt_title = bt_address;
 
             if (options.size() < MAX_DISPLAY_DEVICES) {
+                scannedDevices.push_back({bt_name, bt_address, rssi});
                 options.emplace_back(bt_title.c_str(), [=]() { ble_info(bt_name, bt_address, bt_signal); });
                 processedCount++;
             }
@@ -244,6 +249,13 @@ void ble_scan() {
     }
 
     if (!options.empty()) {
+        if (!scannedDevices.empty()) {
+            options.insert(
+                options.begin(),
+                {"Export All to SD",
+                 [&scannedDevices]() { eye_of_ra::handleExportBleBatch(scannedDevices); }}
+            );
+        }
         addOptionToMainMenu();
         loopOptions(options);
         options.clear();

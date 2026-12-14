@@ -9,7 +9,7 @@ PlatformIO automatically compiles every `.cpp`/`.h` file under `src/` for `CYD-2
 - `eye_of_ra.h` — Shared project metadata (`kProjectName`, `kVersion`, `kBoardTarget`) and SD directory paths (`/EyeOfRa`, `/EyeOfRa/reports`, `/EyeOfRa/captures`).
 - `ui/` — Authorized-lab confirmation gate & About screen (`lab_notice.h`, `lab_notice.cpp`).
 - `crypto_attack/` — Companion HTTP offload client speaking the Companion JSON API (`crypto_offload.h`, `crypto_offload.cpp`).
-- `export/` — Unified SD CSV/JSON audit report schema & writer (`report_schema.h`, `report_writer.h`, `report_writer.cpp`).
+- `export/` — Unified SD CSV/JSON audit report schema, writer, SD storage status, and BLE export helpers (`report_schema.h`, `report_writer.h`, `report_writer.cpp`, `sd_storage.h`, `sd_storage.cpp`, `ble_export.h`, `ble_export.cpp`).
 
 ---
 
