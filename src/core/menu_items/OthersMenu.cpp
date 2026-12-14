@@ -7,6 +7,7 @@
 #include "modules/others/clicker.h"
 #include "modules/others/ibutton.h"
 #include "modules/others/mic.h"
+#include "modules/eye_of_ra/ui/lab_notice.h"
 #include "modules/others/qrcode_menu.h"
 #include "modules/others/tururururu.h"
 #include "modules/others/u2f.h"
@@ -14,7 +15,10 @@
 
 void OthersMenu::optionsMenu() {
     options = {
-        {"QRCodes",      qrcode_menu                  },
+        {"QRCodes",         qrcode_menu},
+#if defined(EYE_OF_RA_LEAN_MENU)
+        {"Lab Notice", []() { eye_of_ra::showAuthorizedLabNotice(); }},
+#else
         {"Megalodon",    shark_setup                  },
 
 #if defined(HAS_MICROPHONE)
@@ -29,12 +33,11 @@ void OthersMenu::optionsMenu() {
 #ifndef LITE_VERSION
         {"iButton",      setup_ibutton                },
 #endif
-
-        // Timer removed - moved to another "Clock"
+#endif
     };
 
     addOptionToMainMenu();
-    loopOptions(options, MENU_TYPE_SUBMENU, "Others");
+    loopOptions(options, MENU_TYPE_SUBMENU, "Tools");
 }
 
 void OthersMenu::badUsbHidMenu() {

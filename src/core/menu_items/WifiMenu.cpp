@@ -8,7 +8,6 @@
 #include "core/wifi/wifi_common.h"
 #include "core/wifi/wifi_mac.h"
 #include "modules/ethernet/ARPScanner.h"
-#include "modules/eye_of_ra/crypto_attack/crypto_link_runner.h"
 #include "modules/wifi/ap_info.h"
 #include "modules/wifi/clients.h"
 #include "modules/wifi/evil_portal.h"
@@ -19,6 +18,8 @@
 #include "modules/wifi/scan_hosts.h"
 #include "modules/wifi/sniffer.h"
 #include "modules/wifi/wifi_atks.h"
+#include "modules/eye_of_ra/crypto_attack/crypto_link.h"
+#include "modules/eye_of_ra/ui/lab_notice.h"
 
 #ifndef LITE_VERSION
 #include "modules/pwnagotchi/pwnagotchi.h"
@@ -50,23 +51,22 @@ bool showHiddenNetworks = false;
 void WifiMenu::optionsMenu() {
     returnToMenu = false;
     options.clear();
+    options.push_back({"3-CYD Crypto Link", eye_of_ra::runCryptoLinkMenu});
+    options.push_back({"Passive AP Survey", passiveAPSurvey});
+    options.push_back({"Wi-Fi Survey (Lab)", eye_of_ra::runWifiSurveyLab});
     // Note: WiFi features will cleanly stop WebUI automatically when they start
     // User can navigate menu normally even with WebUI active
     if (!WiFi.isConnected() && !WiFi.AP.started()) {
-        options = {
-            {"Connect to Wifi", lambdaHelper(wifiConnectMenu, WIFI_STA)},
-            {"Start WiFi AP", [=]() {
-                 wifiConnectMenu(WIFI_AP);
-                 displayInfo("pwd: " + bruceConfig.wifiAp.pwd, true);
-             }},
-        };
+        options.push_back({"Connect to Wifi", lambdaHelper(wifiConnectMenu, WIFI_STA)});
+        options.push_back({"Start WiFi AP", [=]() {
+             wifiConnectMenu(WIFI_AP);
+             displayInfo("pwd: " + bruceConfig.wifiAp.pwd, true);
+         }});
     }
     if (WiFi.getMode() != WIFI_MODE_NULL) { options.push_back({"Turn Off WiFi", wifiDisconnect}); }
     if (WiFi.getMode() & WIFI_MODE_STA && WiFi.isConnected()) {
         options.push_back({"AP info", displayAPInfo});
     }
-    options.push_back({"3-CYD Crypto Link", eye_of_ra::cryptoLinkMenu});
-    options.push_back({"Passive AP Survey", passiveAPSurvey});
     options.push_back({"Wifi Atks", wifi_atk_menu});
     options.push_back({"Evil Portal", [=]() {
                            // WebUI cleanup now handled automatically inside EvilPortal constructor
@@ -105,7 +105,11 @@ void WifiMenu::optionsMenu() {
                        }});
     options.push_back({"Wireguard", wg_setup});
     options.push_back({"Responder", responder});
+#if defined(EYE_OF_RA_LEAN_MENU)
+    options.push_back({"RaGotchi", brucegotchi_start});
+#else
     options.push_back({"Brucegotchi", brucegotchi_start});
+#endif
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
     options.push_back({"WiFite", wifite_menu});
 #endif

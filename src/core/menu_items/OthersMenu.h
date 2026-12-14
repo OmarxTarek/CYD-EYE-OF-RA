@@ -6,7 +6,11 @@
 class OthersMenu : public MenuItemInterface {
 
 public:
+#if defined(EYE_OF_RA_LEAN_MENU)
+    OthersMenu() : MenuItemInterface("Tools") {}
+#else
     OthersMenu() : MenuItemInterface("Others") {}
+#endif
 
     void micMenu();
     void badUsbHidMenu(); // New submenu for BadUSB & HID tools
