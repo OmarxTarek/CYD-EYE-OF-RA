@@ -4,6 +4,7 @@
 #include "core/sd_functions.h"
 #include "core/settings.h"
 #include "core/utils.h"
+#include "modules/eye_of_ra/crypto_attack/crypto_link.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include "modules/eye_of_ra/ui/lab_notice.h"
 #include <LittleFS.h>
@@ -13,6 +14,7 @@ void EyeOfRaMenu::optionsMenu() {
     returnToMenu = false;
     while (!returnToMenu) {
         options.clear();
+        options.push_back({"3-CYD Crypto Link", eye_of_ra::runCryptoLinkMenu});
         options.push_back({"Edit UI & Display", [this]() { editUiDisplayMenu(); }});
         options.push_back({"UI Config Files", []() { loopSD(LittleFS); }});
         options.push_back({"About Eye of Ra", eye_of_ra::showEyeOfRaAbout});
@@ -26,16 +28,16 @@ void EyeOfRaMenu::optionsMenu() {
 void EyeOfRaMenu::editUiDisplayMenu() {
     while (true) {
         std::vector<Option> uiOpts = {
-            {"UI Color",    []() { setUIColor(); }                      },
-            {"UI Theme",    []() { setTheme(); }                        },
-            {"Menu Layout", []() { setMainMenuStyleMenu(); }            },
-            {"Brightness",  []() { setBrightnessMenu(); }               },
-            {"Dim Time",    []() { setDimmerTimeMenu(); }               },
-            {"Orientation", []() { lambdaHelper(gsetRotation, true)(); }},
+            {"UI Color",        []() { setUIColor(); }                      },
+            {"UI Theme",        []() { setTheme(); }                        },
+            {"Menu Layout",     []() { setMainMenuStyleMenu(); }            },
+            {"Brightness",      []() { setBrightnessMenu(); }               },
+            {"Dim Time",        []() { setDimmerTimeMenu(); }               },
+            {"Orientation",     []() { lambdaHelper(gsetRotation, true)(); }},
 #if defined(HAS_RESISTIVE_TOUCH)
-            {"Calibrate Touch", []() { calibrateTouch(); }              },
+            {"Calibrate Touch", []() { calibrateTouch(); }                  },
 #endif
-            {"Back",        []() {}                                     },
+            {"Back",            []() {}                                     },
         };
 
         const int selected = loopOptions(uiOpts, MENU_TYPE_SUBMENU, "Edit UI & Display");
@@ -53,30 +55,24 @@ void EyeOfRaMenu::drawIcon(float scale) {
     const int pupilR = (int)(scale * 4);
     const int lineW = (scale * 3 > 1.0f) ? (int)(scale * 3) : 1;
 
-    // Use bruceConfig.priColor/bgColor so grid tile selection cleanly inverts colors
     const uint16_t fg = bruceConfig.priColor;
     const uint16_t bg = bruceConfig.bgColor;
 
-    // Outer emblem ring
     tft.drawCircle(iconCenterX, iconCenterY, outerR, fg);
     if (outerR > 4) { tft.drawCircle(iconCenterX, iconCenterY, outerR - 3, fg); }
 
-    // Upper & lower eye lids
     tft.drawWideLine(iconCenterX - eyeW, iconCenterY, iconCenterX, iconCenterY - eyeH, lineW, fg, fg);
     tft.drawWideLine(iconCenterX, iconCenterY - eyeH, iconCenterX + eyeW, iconCenterY, lineW, fg, fg);
     tft.drawWideLine(iconCenterX - eyeW, iconCenterY, iconCenterX, iconCenterY + eyeH, lineW, fg, fg);
     tft.drawWideLine(iconCenterX, iconCenterY + eyeH, iconCenterX + eyeW, iconCenterY, lineW, fg, fg);
 
-    // Brow line
     const int browY = iconCenterY - eyeH - (int)(scale * 6);
     tft.drawWideLine(iconCenterX - eyeW, browY + (int)(scale * 3), iconCenterX, browY, lineW, fg, fg);
     tft.drawWideLine(iconCenterX, browY, iconCenterX + eyeW, browY + (int)(scale * 3), lineW, fg, fg);
 
-    // Iris + pupil
     tft.fillCircle(iconCenterX, iconCenterY, irisR, fg);
     tft.fillCircle(iconCenterX, iconCenterY, pupilR, bg);
 
-    // Iconic Eye of Ra spiral & drop tail below eye
     const int tailTopY = iconCenterY + eyeH;
     const int tailBotY = iconCenterY + (int)(scale * 25);
     tft.drawWideLine(

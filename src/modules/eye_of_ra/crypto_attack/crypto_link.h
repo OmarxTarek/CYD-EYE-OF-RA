@@ -1,24 +1,16 @@
 #pragma once
 
+#include "modules/eye_of_ra/crypto_attack/eye_ra_protocol.h"
 #include <Arduino.h>
 #include <stdint.h>
 
 namespace eye_of_ra {
 
-constexpr uint16_t kEyeRaMagic = 0x5241; // 'R', 'A' (little-endian: 0x41, 0x52)
-constexpr uint8_t kEyeRaVersion = 0x01;
-constexpr uint8_t kCryptoChannel = 6;
-constexpr size_t kEyeRaHeaderSize = 22;
-constexpr size_t kEyeRaTagSize = 16;
-constexpr size_t kEyeRaMaxCiphertext = 160;
-constexpr size_t kEyeRaMaxFrameSize = kEyeRaHeaderSize + kEyeRaMaxCiphertext + kEyeRaTagSize; // 198 bytes
-constexpr uint8_t kEyeRaFlagTamper = 0x01;
-
-enum class CipherSuite : uint8_t {
-    kPlain = 0,
-    kWeakXor = 1,
-    kAes256Gcm = 2,
-};
+constexpr uint8_t kCryptoChannel = kEyeRaDefaultChannel;
+constexpr size_t kEyeRaHeaderSize = kEyeRaHeaderLen;
+constexpr size_t kEyeRaTagSize = kEyeRaTagLen;
+constexpr size_t kEyeRaMaxCiphertext = kEyeRaMaxCiphertextLen;
+constexpr size_t kEyeRaMaxFrameSize = kEyeRaMaxWireLen; // 198 bytes
 
 enum class DecryptStatus : uint8_t {
     kOk = 0,

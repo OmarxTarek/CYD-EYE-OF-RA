@@ -12,6 +12,7 @@ constexpr const char *kRootDir = "/EyeOfRa";
 constexpr const char *kReportsDir = "/EyeOfRa/reports";
 constexpr const char *kCapturesDir = "/EyeOfRa/captures";
 constexpr const char *kDefaultCsvPath = "/EyeOfRa/reports/audit_log.csv";
+constexpr const char *kSnifferCsvPath = "/EyeOfRa/captures/sniffer_log.csv";
 
 // Eye of Ra brand palette (RGB565: Pure Black + Electric Yellow #FBFF00)
 constexpr uint16_t kColorBg = 0x0000;

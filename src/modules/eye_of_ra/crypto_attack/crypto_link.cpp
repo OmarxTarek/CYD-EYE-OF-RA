@@ -6,8 +6,10 @@
 #include "core/utils.h"
 #include "core/wifi/wifi_common.h"
 #include "modules/ble/ble_common.h"
+#include "modules/eye_of_ra/crypto_attack/eye_ra_crypto.h"
 #include "modules/eye_of_ra/export/sniffer_logger.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
+#include "modules/eye_of_ra/ui/crypto_link_view.h"
 #include "modules/eye_of_ra/ui/lab_notice.h"
 #include <WiFi.h>
 #include <esp_now.h>
@@ -24,9 +26,7 @@ namespace eye_of_ra {
 namespace {
 
 constexpr uint8_t kBroadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-constexpr uint8_t kWeakXorKey[4] = {0x5A, 0xA5, 0x3C, 0xC3};
 
-String gLabPassphrase = "EYE-OF-RA-LAB-2026";
 String gTxMessage = "Hello from CYD1";
 uint16_t gTxSeq = 1;
 uint8_t gActiveChannel = kCryptoChannel;
@@ -495,7 +495,7 @@ void runCyd1SenderTx() {
     }
 
     uint8_t key32[32];
-    derivePskKey(gLabPassphrase, key32);
+    memcpy(key32, getActiveLabPsk(), 32);
 
     CipherSuite suite = CipherSuite::kAes256Gcm;
     bool tamper = false;
@@ -653,7 +653,7 @@ void runCyd2ReceiverRx() {
     }
 
     uint8_t key32[32];
-    derivePskKey(gLabPassphrase, key32);
+    memcpy(key32, getActiveLabPsk(), 32);
 
     bool pskEnabled = true;
     uint32_t rxCount = 0;
@@ -758,10 +758,10 @@ void runCyd2ReceiverRx() {
                 if (hasCachedPkt) { applyRxDecode(cachedMeta, cachedPkt); }
                 redraw();
             } else if (hit == 1) {
-                const String edited = keyboard(gLabPassphrase, 48, "Lab PSK Passphrase:");
+                const String edited = keyboard(String(getLabPassphrase()), 48, "Lab PSK Passphrase:");
                 if (isKeyboardInputAccepted(edited)) {
-                    gLabPassphrase = edited;
-                    derivePskKey(gLabPassphrase, key32);
+                    setLabPassphrase(edited.c_str());
+                    memcpy(key32, getActiveLabPsk(), 32);
                     if (hasCachedPkt) { applyRxDecode(cachedMeta, cachedPkt); }
                 }
                 redraw();
@@ -789,7 +789,7 @@ void runCyd3PassiveSniffer() {
     }
 
     uint8_t key32[32];
-    derivePskKey(gLabPassphrase, key32);
+    memcpy(key32, getActiveLabPsk(), 32);
 
     // Start with KEY OFF so judges first see ciphertext LOCKED, then tap KEY: ON to decrypt live!
     bool pskEnabled = false;
@@ -926,10 +926,10 @@ void runCyd3PassiveSniffer() {
                 if (hasCachedPkt) { evaluateAndOptionallyLog(cachedMeta, cachedPkt, pskEnabled); }
                 redraw();
             } else if (hit == 1) {
-                const String edited = keyboard(gLabPassphrase, 48, "Lab PSK Passphrase:");
+                const String edited = keyboard(String(getLabPassphrase()), 48, "Lab PSK Passphrase:");
                 if (isKeyboardInputAccepted(edited)) {
-                    gLabPassphrase = edited;
-                    derivePskKey(gLabPassphrase, key32);
+                    setLabPassphrase(edited.c_str());
+                    memcpy(key32, getActiveLabPsk(), 32);
                     if (hasCachedPkt) { evaluateAndOptionallyLog(cachedMeta, cachedPkt, pskEnabled); }
                 }
                 redraw();
@@ -962,17 +962,61 @@ void runCryptoLinkMenu() {
     while (true) {
         String chLabel = "Lab Channel: CH " + String(gActiveChannel);
         std::vector<Option> items = {
-            {"CYD #1: Sender (TX)",     runCyd1SenderTx     },
-            {"CYD #2: Receiver (RX)",   runCyd2ReceiverRx   },
-            {"CYD #3: Passive Sniffer", runCyd3PassiveSniffer},
-            {chLabel.c_str(),
-             []() { gActiveChannel = nextFallbackChannel(gActiveChannel); }},
+            {"Transceiver (TX + RX)",   []() { runCryptoLinkTransceiverView(1, gActiveChannel); }},
+            {"CYD #3: Passive Sniffer", runCyd3PassiveSniffer                                    },
+            {"CYD #1: Sender (TX)",     runCyd1SenderTx                                          },
+            {"CYD #2: Receiver (RX)",   runCyd2ReceiverRx                                        },
+            {chLabel.c_str(),           []() { gActiveChannel = nextFallbackChannel(gActiveChannel); }},
+            {"Crypto Self-Test",
+             []() {
+                 const CryptoSelfTestReport rep = runEyeRaCryptoSelfTest();
+                 Serial.printf(
+                     "[EyeOfRa][SelfTest] PSK=%d PLAIN=%d XOR=%d GCM=%d LOCKED=%d TAMPER=%d SNIFF=%d FreeHeap=%lu\n",
+                     rep.psk_ok,
+                     rep.plain_ok,
+                     rep.weak_xor_ok,
+                     rep.aes_gcm_ok,
+                     rep.locked_no_key_ok,
+                     rep.tamper_reject_ok,
+                     rep.sniffer_filter_ok,
+                     static_cast<unsigned long>(rep.free_heap_bytes)
+                 );
+                 showTelemetryScreen(
+                     "EYE OF RA // CRYPTO SELF-TEST",
+                     {
+                         {"PSK :", rep.psk_ok ? "SHA-256 OK (256-bit)" : "FAIL"},
+                         {"CLR :", (rep.plain_ok && rep.weak_xor_ok) ? "PLAIN + WEAK_XOR OK" : "FAIL"},
+                         {"GCM :", rep.aes_gcm_ok ? "AES-256-GCM AEAD OK" : "FAIL"},
+                         {"LOCK:", rep.locked_no_key_ok ? "Key-OFF Lockout OK" : "FAIL"},
+                         {"TAMP:", rep.tamper_reject_ok ? "1-Bit Tamper Rejected" : "FAIL"},
+                         {"802 :", rep.sniffer_filter_ok ? "0x5241 Filter OK" : "FAIL"},
+                         {"HEAP:", String(rep.free_heap_bytes / 1024) + " KB free"},
+                     },
+                     rep.allPassed() ? "ALL CRYPTO GATES PASSED" : "CRYPTO SELF-TEST FAILED",
+                     "Tap screen or OK to return"
+                 );
+             }},
+            {"Wire Spec (0x5241)",
+             []() {
+                 showTelemetryScreen(
+                     "EYE OF RA // WIRE CONTRACT",
+                     {
+                         {"MAG :", "0x5241 ('RA' LE) | Ver 0x01"},
+                         {"SIZE:", "22B Hdr + 1..160B + 16B Tag"},
+                         {"MAX :", String(kEyeRaMaxWireLen) + " B (< 250B ESP-NOW)"},
+                         {"CHAN:", "Ch " + String(gActiveChannel) + " | AAD = 22B Header"},
+                         {"SUIT:", "0=PLAIN 1=XOR 2=AES-256-GCM"},
+                     },
+                     "EYERAFRAME v1 LOCKED",
+                     "Tap screen or OK to return"
+                 );
+             }},
             {"Set Lab Passphrase",
              []() {
-                 const String edited = keyboard(gLabPassphrase, 48, "Shared Lab PSK:");
-                 if (isKeyboardInputAccepted(edited)) { gLabPassphrase = edited; }
+                 const String edited = keyboard(String(getLabPassphrase()), 48, "Shared Lab PSK:");
+                 if (isKeyboardInputAccepted(edited)) { setLabPassphrase(edited.c_str()); }
              }},
-            {"Back",                    []() {}             },
+            {"Back",                    []() {}                                  },
         };
 
         const int sel = loopOptions(items, MENU_TYPE_SUBMENU, "3-CYD Crypto Link", 0, false);

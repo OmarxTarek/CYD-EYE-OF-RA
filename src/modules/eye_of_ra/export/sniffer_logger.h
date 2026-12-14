@@ -1,6 +1,7 @@
 #pragma once
 
 #include "modules/eye_of_ra/crypto_attack/crypto_link.h"
+#include "modules/eye_of_ra/eye_of_ra.h"
 #include <Arduino.h>
 
 namespace eye_of_ra {
@@ -15,8 +16,6 @@ struct SnifferLogEntry {
     bool tagValid = false;
     String decryptedText;
 };
-
-constexpr const char *kSnifferCsvPath = "/EyeOfRa/captures/sniffer_log.csv";
 
 // Safely ensures /EyeOfRa and /EyeOfRa/captures exist; returns false without crashing if !sdcardMounted.
 bool ensureCaptureDirs();
