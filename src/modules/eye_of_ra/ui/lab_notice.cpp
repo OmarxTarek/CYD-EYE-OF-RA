@@ -10,7 +10,11 @@
 #include "modules/eye_of_ra/export/sniffer_logger.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include <Arduino.h>
+#include <ArduinoJson.h>
+#include <SD.h>
 #include <WiFi.h>
+#include <algorithm>
+#include <esp_mac.h>
 #include <globals.h>
 
 namespace eye_of_ra {
@@ -225,11 +229,28 @@ void showTelemetryScreen(
 }
 
 void showEyeOfRaAbout() {
+    uint8_t mac[6] = {0};
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    char macBuf[18];
+    snprintf(macBuf, sizeof(macBuf), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+
+    const char *layoutStr = (bruceConfig.mainMenuStyle == MAIN_MENU_SPLIT_DECK) ? "Split-Deck (B)"
+                            : (bruceConfig.mainMenuStyle == MAIN_MENU_GRID)     ? "Command Quad (A)"
+                                                                                : "Carousel";
+    String sdStr = "Not Mounted";
+    if (sdcardMounted) {
+        const uint64_t total = SD.totalBytes();
+        const uint64_t used = SD.usedBytes();
+        const double freeMb = (total > used) ? (static_cast<double>(total - used) / (1024.0 * 1024.0)) : 0.0;
+        sdStr = "Ready (" + String(freeMb, 0) + " MB free)";
+    }
+
     const uint32_t heapKb = ESP.getFreeHeap() / 1024;
     std::vector<std::pair<String, String>> rows = {
-        {"PROJ:", String(kProjectName) + " v" + kVersion},
-        {"BRD :", kBoardTarget},
-        {"SD  :", sdcardMounted ? "Mounted (/EyeOfRa)" : "Not Mounted"},
+        {"PROJ:", String(kProjectName) + " v" + kVersion + " (" + kBoardTarget + ")"},
+        {"MAC :", String(macBuf)},
+        {"UI  :", String(layoutStr)},
+        {"SD  :", sdStr},
         {"HEAP:", String(heapKb) + " KB free"},
     };
     showTelemetryScreen("EYE OF RA // SYSTEM INFO", rows, "READY FOR 3-CYD LAB", "Tap screen or OK to return");
@@ -248,38 +269,122 @@ void runWifiSurveyLab() {
         return;
     }
 
-    displayInfo("Passive Wi-Fi AP scan...", false);
+    displayInfo("Passive Wi-Fi AP scan (0 TX)...", false);
     ensureWifiPlatform();
     WiFi.mode(WIFI_STA);
-    // Passive beacon listen (passive = true): transmits zero probe/disruptive frames (T-07).
+    // Passive beacon listen (passive = true): transmits zero probe/disruptive frames.
     const int found = WiFi.scanNetworks(false, true, true, 300);
     if (found < 0) {
         displayError("Wi-Fi scan failed", true);
         return;
     }
 
-    String topTarget = "none";
-    String topBssid = "-";
-    String topMeta = "-";
-    if (found > 0) {
-        topTarget = WiFi.SSID(0);
-        topBssid = WiFi.BSSIDstr(0);
-        if (topTarget.isEmpty()) { topTarget = "<Hidden>"; }
-        topMeta = "ch " + String(WiFi.channel(0)) + " | " + String(WiFi.RSSI(0)) + " dBm";
+    struct SurveyAp {
+        String ssid;
+        String bssid;
+        int32_t rssi;
+        int32_t ch;
+        const char *sec;
+    };
+
+    auto secLabel = [](wifi_auth_mode_t m) -> const char * {
+        switch (m) {
+            case WIFI_AUTH_OPEN: return "OPEN";
+            case WIFI_AUTH_WEP: return "WEP";
+            case WIFI_AUTH_WPA_PSK: return "WPA";
+            case WIFI_AUTH_WPA2_PSK: return "WPA2";
+            case WIFI_AUTH_WPA_WPA2_PSK: return "WPA/2";
+            case WIFI_AUTH_WPA2_ENTERPRISE: return "ENT";
+            case WIFI_AUTH_WPA3_PSK: return "WPA3";
+            case WIFI_AUTH_WPA2_WPA3_PSK: return "WPA2/3";
+            default: return "SEC";
+        }
+    };
+
+    std::vector<SurveyAp> aps;
+    const int cap = (found > 24) ? 24 : found;
+    aps.reserve(cap);
+    for (int i = 0; i < cap; ++i) {
+        String s = WiFi.SSID(i);
+        if (s.isEmpty()) { s = "<Hidden>"; }
+        aps.push_back({s, WiFi.BSSIDstr(i), WiFi.RSSI(i), WiFi.channel(i), secLabel(WiFi.encryptionType(i))});
     }
     WiFi.scanDelete();
 
-    showTelemetryScreen(
-        "EYE OF RA // WIFI SURVEY",
-        {
-            {"APS :", String(found) + " network(s) (0 TX)"},
-            {"TOP :", topTarget},
-            {"MAC :", topBssid},
-            {"SIG :", topMeta},
-        },
-        found > 0 ? "PASSIVE SURVEY COMPLETE" : "NO APs DETECTED",
-        "Tap screen or OK to return"
-    );
+    if (aps.empty()) {
+        showTelemetryScreen(
+            "EYE OF RA // WIFI SURVEY",
+            {{"APS :", "0 networks detected (0 TX)"}},
+            "NO APs DETECTED",
+            "Tap screen or OK to return"
+        );
+        return;
+    }
+
+    std::sort(aps.begin(), aps.end(), [](const SurveyAp &a, const SurveyAp &b) { return a.rssi > b.rssi; });
+
+    while (true) {
+        std::vector<Option> menuOpts;
+        menuOpts.reserve(aps.size() + 2);
+        menuOpts.push_back(
+            {"Export Survey to SD (" + String(aps.size()) + ")",
+             [&aps]() {
+                 if (!ensureCaptureDirs()) {
+                     displayWarning("No SD card mounted", true);
+                     return;
+                 }
+                 const String path = String(kReportsDir) + "/wifi_survey_" + String(millis()) + ".json";
+                 JsonDocument doc;
+                 doc["project"] = kProjectName;
+                 doc["module"] = "wifi_survey_passive";
+                 doc["ap_count"] = aps.size();
+                 JsonArray arr = doc["aps"].to<JsonArray>();
+                 for (const auto &ap : aps) {
+                     JsonObject o = arr.add<JsonObject>();
+                     o["ssid"] = ap.ssid;
+                     o["bssid"] = ap.bssid;
+                     o["ch"] = ap.ch;
+                     o["rssi"] = ap.rssi;
+                     o["security"] = ap.sec;
+                 }
+                 File f = SD.open(path, FILE_WRITE);
+                 if (!f) {
+                     displayError("SD write failed", true);
+                     return;
+                 }
+                 const size_t n = serializeJsonPretty(doc, f);
+                 f.close();
+                 if (n > 0) displaySuccess("Saved: " + path, true);
+                 else displayError("SD write failed", true);
+             }}
+        );
+
+        for (size_t i = 0; i < aps.size(); ++i) {
+            const SurveyAp &ap = aps[i];
+            String row = ap.ssid.substring(0, 11) + " " + String(ap.rssi) + " c" + String(ap.ch);
+            menuOpts.push_back(
+                {row.c_str(),
+                 [ap]() {
+                     showTelemetryScreen(
+                         "EYE OF RA // AP DETAIL",
+                         {
+                             {"SSID:", ap.ssid},
+                             {"MAC :", ap.bssid},
+                             {"CH  :", "Channel " + String(ap.ch)},
+                             {"RSSI:", String(ap.rssi) + " dBm"},
+                             {"SEC :", String(ap.sec)},
+                         },
+                         "PASSIVE BEACON RECORD",
+                         "Tap screen or OK to return"
+                     );
+                 }}
+            );
+        }
+        menuOpts.push_back({"Back", []() {}});
+
+        const int sel = loopOptions(menuOpts, MENU_TYPE_SUBMENU, "Wi-Fi Survey (0 TX)", 0, false);
+        if (sel < 0 || sel == (int)menuOpts.size() - 1) { break; }
+    }
 }
 
 void runSdStorageCheck() {

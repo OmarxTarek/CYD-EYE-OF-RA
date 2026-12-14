@@ -19,7 +19,20 @@ namespace {
 constexpr uint16_t kColorGreenOk = 0x07E0;
 constexpr uint16_t kColorAmberLock = 0xFD20;
 constexpr uint16_t kColorRedAlert = 0xF800;
-constexpr uint16_t kColorPanelHdr = 0x18C0;
+
+uint16_t trxScale565(uint16_t c, uint8_t num, uint8_t den) {
+    uint16_t r = (((c >> 11) & 0x1F) * num) / den;
+    uint16_t g = (((c >> 5) & 0x3F) * num) / den;
+    uint16_t b = ((c & 0x1F) * num) / den;
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+uint16_t trxSoft565(uint16_t c) {
+    uint16_t r = min<uint16_t>(0x1F, ((c >> 11) & 0x1F) + 6);
+    uint16_t g = min<uint16_t>(0x3F, ((c >> 5) & 0x3F) + 12);
+    uint16_t b = min<uint16_t>(0x1F, (c & 0x1F) + 6);
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
 
 constexpr const char *kPresetMessages[] = {
     "EyeOfRa Lab Ping",
@@ -177,10 +190,11 @@ void renderHeaderAndControls(
     const int innerW = tftWidth - 2 * innerX;
     const int headerY = STATUS_BAR_HEIGHT + 1;
 
-    // Header bar
-    tft.fillRect(innerX, headerY, innerW - 32, 16, kColorPanelHdr);
+    // Header bar (tinted dynamically to active CYD UI color)
+    const uint16_t hdrBg = trxScale565(pri, 1, 8);
+    tft.fillRect(innerX, headerY, innerW - 32, 16, hdrBg);
     tft.setTextSize(FP);
-    tft.setTextColor(pri, kColorPanelHdr);
+    tft.setTextColor(pri, hdrBg);
     String title = "TX+RX CH" + String(trx.channel()) + " | TX:" + String(trx.txCount()) +
                    " RX:" + String(trx.rxCount());
     tft.drawString(title, innerX + 4, headerY + 4, 1);
@@ -223,7 +237,7 @@ void renderHeaderAndControls(
         ">" + st.currentMsg,
         st.focusedCtrl == CTRL_MSG,
         false,
-        kColorYellowSoft
+        trxSoft565(pri)
     );
     drawPillButton(
         rects[CTRL_EDIT],
@@ -258,8 +272,10 @@ void renderTelemetryBox(const ViewState &st, int boxY, int boxH) {
 
     if (boxH < 40) { return; }
 
+    const uint16_t boxBorder = trxScale565(pri, 3, 10);
+    const uint16_t softCol = trxSoft565(pri);
     tft.fillRect(innerX, boxY, innerW, boxH, bg);
-    tft.drawRoundRect(innerX, boxY, innerW, boxH, 3, kColorYellowDim);
+    tft.drawRoundRect(innerX, boxY, innerW, boxH, 3, boxBorder);
 
     tft.setTextSize(FP);
 
@@ -272,17 +288,17 @@ void renderTelemetryBox(const ViewState &st, int boxY, int boxH) {
         txLine = "TX #" + String(st.lastTxSeq) + " [" + String(shortSuiteLabel(st.lastTxSuite)) +
                  "] " + String(st.lastTxWireBytes) + "B" +
                  (st.lastTxTampered ? " (TAMPERED)" : " Sent");
-        tft.setTextColor(st.lastTxTampered ? kColorRedAlert : kColorYellowSoft, bg);
+        tft.setTextColor(st.lastTxTampered ? kColorRedAlert : softCol, bg);
     }
     tft.drawString(truncateText(txLine, maxLineChars), innerX + 5, boxY + 4, 1);
 
     const int divY = boxY + 15;
-    tft.drawFastHLine(innerX + 3, divY, innerW - 6, kColorYellowDim);
+    tft.drawFastHLine(innerX + 3, divY, innerW - 6, boxBorder);
 
     // 2. Live RX panel
     if (!st.hasRx) {
         tft.setTextColor(sec, bg);
-        tft.drawCentreString("RX < Listening on ESP-NOW Ch 6 (0x5241)...", tftWidth / 2, divY + 16, 1);
+        tft.drawCentreString("RX < Listening on ESP-NOW (0x5241)...", tftWidth / 2, divY + 16, 1);
         tft.drawCentreString("SELF+OTA receives your own TX + other CYDs", tftWidth / 2, divY + 30, 1);
         return;
     }
@@ -301,7 +317,7 @@ void renderTelemetryBox(const ViewState &st, int boxY, int boxH) {
 
     // Decrypted plaintext or lockout message
     String txtLine;
-    uint16_t txtColor = kColorYellowSoft;
+    uint16_t txtColor = softCol;
     if (rx.status == FrameDecryptStatus::LOCKED_NO_KEY) {
         txtLine = "MSG: <ENCRYPTED - TOGGLE KEY:ON>";
         txtColor = kColorAmberLock;
@@ -313,7 +329,7 @@ void renderTelemetryBox(const ViewState &st, int boxY, int boxH) {
         txtColor = kColorRedAlert;
     } else {
         txtLine = "MSG: \"" + String(rx.decrypted_text) + "\"";
-        txtColor = (rx.status == FrameDecryptStatus::OK_AUTHENTICATED) ? kColorGreenOk : kColorYellowSoft;
+        txtColor = (rx.status == FrameDecryptStatus::OK_AUTHENTICATED) ? kColorGreenOk : softCol;
     }
     tft.setTextColor(txtColor, bg);
     tft.drawString(truncateText(txtLine, maxLineChars), innerX + 5, divY + 30, 1);

@@ -29,8 +29,21 @@ namespace {
 constexpr uint16_t kColGreenOk = 0x07E0;
 constexpr uint16_t kColAmberLock = 0xFD20;
 constexpr uint16_t kColRedAlert = 0xF800;
-constexpr uint16_t kColHeaderBg = 0x18C0;
 constexpr size_t kSniffQueueSlots = 10;
+
+uint16_t sniffScale565(uint16_t c, uint8_t num, uint8_t den) {
+    uint16_t r = (((c >> 11) & 0x1F) * num) / den;
+    uint16_t g = (((c >> 5) & 0x3F) * num) / den;
+    uint16_t b = ((c & 0x1F) * num) / den;
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+uint16_t sniffSoft565(uint16_t c) {
+    uint16_t r = min<uint16_t>(0x1F, ((c >> 11) & 0x1F) + 6);
+    uint16_t g = min<uint16_t>(0x3F, ((c >> 5) & 0x3F) + 12);
+    uint16_t b = min<uint16_t>(0x1F, (c & 0x1F) + 6);
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
 
 QueueHandle_t gSniffQueue = nullptr;
 volatile uint32_t gSniffCapturedTotal = 0;
@@ -323,9 +336,10 @@ void renderSnifferControls(const SnifferSession &s) {
     const int headerY = STATUS_BAR_HEIGHT + 1;
     const int hdrMaxC = (innerW - 36) / LW;
 
-    tft.fillRect(innerX, headerY, innerW - 30, 16, kColHeaderBg);
+    const uint16_t hdrBg = sniffScale565(pri, 1, 8);
+    tft.fillRect(innerX, headerY, innerW - 30, 16, hdrBg);
     tft.setTextSize(FP);
-    tft.setTextColor(pri, kColHeaderBg);
+    tft.setTextColor(pri, hdrBg);
     String hdr = "CYD#3 SNIFF CH" + String(gSniffChannel) + " | RA:" + String(s.capturedFrames);
     tft.drawString(clipStr(hdr, hdrMaxC), innerX + 4, headerY + 4, 1);
 
@@ -386,13 +400,15 @@ void renderSnifferBox(const SnifferSession &s) {
     const int innerW = tftWidth - 2 * innerX;
     const int maxC = (innerW - 10) / LW;
 
+    const uint16_t boxBorder = sniffScale565(pri, 3, 10);
+    const uint16_t softCol = sniffSoft565(pri);
     tft.fillRect(innerX, s.boxY, innerW, s.boxH, bg);
-    tft.drawRoundRect(innerX, s.boxY, innerW, s.boxH, 3, kColorYellowDim);
+    tft.drawRoundRect(innerX, s.boxY, innerW, s.boxH, 3, boxBorder);
 
     renderSnifferStatusLineOnly(s);
 
     const int divY = s.boxY + 15;
-    tft.drawFastHLine(innerX + 3, divY, innerW - 6, kColorYellowDim);
+    tft.drawFastHLine(innerX + 3, divY, innerW - 6, boxBorder);
 
     tft.setTextSize(FP);
     if (!s.hasPacket) {
@@ -427,11 +443,11 @@ void renderSnifferBox(const SnifferSession &s) {
     tft.drawString(clipStr(macLine, maxC), innerX + 5, divY + 16, 1);
 
     String hexLine = "HEX: " + String(rx.cipher_hex);
-    tft.setTextColor(kColorYellowSoft, bg);
+    tft.setTextColor(softCol, bg);
     tft.drawString(clipStr(hexLine, maxC), innerX + 5, divY + 28, 1);
 
     String msgLine;
-    uint16_t msgCol = kColorYellowSoft;
+    uint16_t msgCol = softCol;
     if (rx.status == FrameDecryptStatus::LOCKED_NO_KEY) {
         msgLine = "MSG: <LOCKED - TAP KEY:ON>";
         msgCol = kColAmberLock;

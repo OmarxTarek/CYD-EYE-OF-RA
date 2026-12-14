@@ -7,6 +7,7 @@
 #include "esp_mac.h"
 #include "modules/badusb_ble/ducky_typer.h"
 #include "modules/eye_of_ra/export/ble_export.h"
+#include <algorithm>
 #if !defined(LITE_VERSION)
 #include "BLE_Suite.h"
 #endif
@@ -66,15 +67,16 @@ char strAddl[200];
 
 void ble_info(const String &name, const String &address, const String &signal) {
     drawMainBorder();
-    tft.setTextColor(bruceConfig.priColor);
-    int rowStep = LH * FP + 10;
-    int row1Y = BORDER_PAD_Y + FM * LH + 4;
-    tft.drawCentreString("-=Information=-", tftWidth / 2, BORDER_PAD_Y, SMOOTH_FONT);
+    tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+    int rowStep = LH * FP + 12;
+    int row1Y = BORDER_PAD_Y + FM * LH + 6;
+    tft.drawCentreString("EYE OF RA // BLE DEVICE", tftWidth / 2, BORDER_PAD_Y, 1);
     tft.drawString("Name: " + name, BORDER_PAD_X, row1Y);
-    tft.drawString("Adresse: " + address, BORDER_PAD_X, row1Y + rowStep);
-    tft.drawString("Signal: " + String(signal) + " dBm", BORDER_PAD_X, row1Y + 2 * rowStep);
+    tft.drawString("MAC : " + address, BORDER_PAD_X, row1Y + rowStep);
+    tft.drawString("RSSI: " + String(signal) + " dBm", BORDER_PAD_X, row1Y + 2 * rowStep);
+    tft.setTextColor(bruceConfig.secColor, bruceConfig.bgColor);
     tft.drawCentreString(
-        "   Press " + String(BTN_ALIAS) + " to act", tftWidth / 2, tftHeight - BORDER_PAD_X - LH * FP, 1
+        "Tap / " + String(BTN_ALIAS) + " to Export | ESC Back", tftWidth / 2, tftHeight - BORDER_PAD_X - LH * FP, 1
     );
 
     delay(250);
@@ -216,27 +218,34 @@ void ble_scan() {
             const NimBLEAdvertisedDevice *advertisedDevice = foundDevices.getDevice(i);
             if (!advertisedDevice) continue;
 
-            String bt_title = "";
-            String bt_name;
-            String bt_address;
+            String bt_name = advertisedDevice->getName().c_str();
+            String bt_address = advertisedDevice->getAddress().toString().c_str();
             const int rssi = advertisedDevice->getRSSI();
-            String bt_signal = String(rssi);
-
-            bt_name = advertisedDevice->getName().c_str();
-            bt_address = advertisedDevice->getAddress().toString().c_str();
-
             if (bt_name.isEmpty()) bt_name = "<no name>";
-            else bt_title = bt_name;
-            if (bt_title.isEmpty()) bt_title = bt_address;
 
-            if (options.size() < MAX_DISPLAY_DEVICES) {
-                scannedDevices.push_back({bt_name, bt_address, rssi});
-                options.emplace_back(bt_title.c_str(), [=]() { ble_info(bt_name, bt_address, bt_signal); });
-                processedCount++;
-            }
+            scannedDevices.push_back({bt_name, bt_address, rssi});
+            processedCount++;
         }
 
-        if (options.size() >= MAX_DISPLAY_DEVICES) {
+        // Sort discovered BLE devices strongest RSSI first for easier exhibition inspection
+        std::sort(
+            scannedDevices.begin(),
+            scannedDevices.end(),
+            [](const eye_of_ra::BleScanDevice &a, const eye_of_ra::BleScanDevice &b) {
+                return a.rssi > b.rssi;
+            }
+        );
+
+        for (const auto &dev : scannedDevices) {
+            const String baseLabel = (dev.name != "<no name>") ? dev.name : dev.address;
+            const String rowLabel = baseLabel.substring(0, 14) + " (" + String(dev.rssi) + ")";
+            const String bt_name = dev.name;
+            const String bt_address = dev.address;
+            const String bt_signal = String(dev.rssi);
+            options.emplace_back(rowLabel.c_str(), [=]() { ble_info(bt_name, bt_address, bt_signal); });
+        }
+
+        if (deviceCount > MAX_DISPLAY_DEVICES) {
             options.emplace_back("... and more devices", []() {}, false, nullptr, nullptr, false, false);
         }
     } catch (...) {
