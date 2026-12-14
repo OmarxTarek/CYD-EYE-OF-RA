@@ -1,5 +1,9 @@
 #include "eye_ra_transceiver.h"
 
+#include "core/radio_mem.h"
+#include "core/wifi/webInterface.h"
+#include "core/wifi/wifi_common.h"
+#include "modules/ble/ble_common.h"
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_mac.h>
@@ -7,6 +11,7 @@
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <nvs_flash.h>
 #include <string.h>
 
 namespace eye_of_ra {
@@ -39,20 +44,21 @@ void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int data
     // Ignore accidental RF self-echo if the local STA MAC matches source MAC
     if (info->src_addr != nullptr && memcmp(info->src_addr, gLocalStaMac, 6) == 0) { return; }
 
-    EyeRaQueuedPacket pkt = {};
-    pkt.timestamp_ms = millis();
-    pkt.rssi = (info->rx_ctrl != nullptr) ? static_cast<int8_t>(info->rx_ctrl->rssi) : -50;
-    pkt.channel = (info->rx_ctrl != nullptr) ? static_cast<uint8_t>(info->rx_ctrl->channel)
-                                             : gActiveChannel;
-    if (info->src_addr != nullptr) { memcpy(pkt.sender_mac, info->src_addr, 6); }
-    pkt.wire_len = static_cast<uint16_t>(dataLen);
-    memcpy(pkt.wire_bytes, data, static_cast<size_t>(dataLen));
+    static EyeRaQueuedPacket s_rxPkt;
+    memset(&s_rxPkt, 0, sizeof(s_rxPkt));
+    s_rxPkt.timestamp_ms = millis();
+    s_rxPkt.rssi = (info->rx_ctrl != nullptr) ? static_cast<int8_t>(info->rx_ctrl->rssi) : -50;
+    s_rxPkt.channel = (info->rx_ctrl != nullptr) ? static_cast<uint8_t>(info->rx_ctrl->channel)
+                                                 : gActiveChannel;
+    if (info->src_addr != nullptr) { memcpy(s_rxPkt.sender_mac, info->src_addr, 6); }
+    s_rxPkt.wire_len = static_cast<uint16_t>(dataLen);
+    memcpy(s_rxPkt.wire_bytes, data, static_cast<size_t>(dataLen));
 
     // Non-blocking enqueue from Wi-Fi task; drop oldest if queue is full so UI always sees fresh frames
-    if (xQueueSend(gRxQueue, &pkt, 0) != pdTRUE) {
-        EyeRaQueuedPacket dropped;
-        (void)xQueueReceive(gRxQueue, &dropped, 0);
-        (void)xQueueSend(gRxQueue, &pkt, 0);
+    if (xQueueSend(gRxQueue, &s_rxPkt, 0) != pdTRUE) {
+        static EyeRaQueuedPacket s_dropped;
+        (void)xQueueReceive(gRxQueue, &s_dropped, 0);
+        (void)xQueueSend(gRxQueue, &s_rxPkt, 0);
     }
 }
 
@@ -72,12 +78,34 @@ bool EyeRaTransceiver::start(uint8_t channel) {
     if (getActiveLabPsk() == nullptr) { return false; }
     memcpy(_psk, getActiveLabPsk(), kEyeRaPskLen);
 
+    cleanlyStopWebUiForWiFiFeature();
+    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
+        stopBLEStack();
+        vTaskDelay(pdMS_TO_TICKS(80));
+    }
+    if (!radioHasMemForWifi()) { return false; }
+
     gRxQueue = xQueueCreate(kRxQueueDepth, sizeof(EyeRaQueuedPacket));
     if (gRxQueue == nullptr) { return false; }
 
-    WiFi.mode(WIFI_STA);
-    WiFi.disconnect(false, false);
-    delay(40);
+    ensureWifiPlatform();
+    (void)nvs_flash_init();
+    (void)esp_wifi_set_promiscuous(false);
+    (void)esp_wifi_set_promiscuous_rx_cb(nullptr);
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    const esp_err_t initErr = esp_wifi_init(&cfg);
+    if (initErr != ESP_OK && initErr != ESP_ERR_WIFI_INIT_STATE) {
+        vQueueDelete(gRxQueue);
+        gRxQueue = nullptr;
+        return false;
+    }
+    (void)esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_start() != ESP_OK) {
+        vQueueDelete(gRxQueue);
+        gRxQueue = nullptr;
+        return false;
+    }
     (void)esp_wifi_set_ps(WIFI_PS_NONE);
 
     // On ESP-IDF 5.x, temporarily enable promiscuous mode so channel pinning sticks reliably.

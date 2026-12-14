@@ -5,6 +5,7 @@
 #include "core/radio_mem.h"
 #include "core/sd_functions.h"
 #include "core/utils.h"
+#include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
 #include "modules/ble/ble_common.h"
 #include "modules/eye_of_ra/crypto_attack/eye_ra_crypto.h"
@@ -12,6 +13,7 @@
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include "modules/eye_of_ra/ui/crypto_link_view.h"
 #include "modules/eye_of_ra/ui/lab_notice.h"
+#include "modules/eye_of_ra/ui/sniffer_view.h"
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_random.h>
@@ -177,10 +179,11 @@ void teardownRadio(bool turnOffIfIdle = true) {
 }
 
 bool initEspNowOnActiveChannel(bool registerTxPeer) {
-    teardownRadio(false);
+    cleanlyStopWebUiForWiFiFeature();
     if (!prepareRadioMemory()) { return false; }
 
     ensureWifiPlatform();
+    teardownRadio(false);
     WiFi.disconnect(false, false);
     WiFi.mode(WIFI_STA);
     delay(40);
@@ -796,6 +799,8 @@ void runCyd2ReceiverRx() {
 }
 
 void runCyd3PassiveSniffer() {
+    runCyd3SnifferView(gActiveChannel);
+    if (false) { // Legacy stack-allocated implementation superseded by heap-backed runCyd3SnifferView()
     if (!initPromiscuousSnifferOnActiveChannel()) {
         displayError("Promiscuous init failed", true);
         teardownRadio();
@@ -981,6 +986,7 @@ void runCyd3PassiveSniffer() {
     }
 
     teardownRadio();
+    }
 }
 
 void runCryptoLinkMenu() {
