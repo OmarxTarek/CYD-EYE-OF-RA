@@ -4,14 +4,14 @@
 #include <MenuItemInterface.h>
 
 #include "menu_items/BleMenu.h"
-#include "menu_items/ClockMenu.h"
 #include "menu_items/ConfigMenu.h"
-#include "menu_items/ConnectMenu.h"
+#include "menu_items/EyeOfRaMenu.h"
 #include "menu_items/FileMenu.h"
 #include "menu_items/OthersMenu.h"
-#include "menu_items/ScriptsMenu.h"
 #include "menu_items/WifiMenu.h"
 #if !defined(EYE_OF_RA_LEAN_MENU)
+#include "menu_items/ClockMenu.h"
+#include "menu_items/ConnectMenu.h"
 #include "menu_items/EthernetMenu.h"
 #include "menu_items/FMMenu.h"
 #include "menu_items/GpsMenu.h"
@@ -20,25 +20,27 @@
 #include "menu_items/NRF24.h"
 #include "menu_items/RFIDMenu.h"
 #include "menu_items/RFMenu.h"
+#include "menu_items/ScriptsMenu.h"
 #include "menu_items/WireToolsMenu.h"
 #endif
 class MainMenu {
 public:
+    EyeOfRaMenu eyeOfRaMenu;
     FileMenu fileMenu;
     BleMenu bleMenu;
-    ClockMenu clockMenu;
-    ConnectMenu connectMenu;
     ConfigMenu configMenu;
     OthersMenu othersMenu;
-    ScriptsMenu scriptsMenu;
     WifiMenu wifiMenu;
 #if !defined(EYE_OF_RA_LEAN_MENU)
+    ClockMenu clockMenu;
+    ConnectMenu connectMenu;
     FMMenu fmMenu;
     GpsMenu gpsMenu;
     IRMenu irMenu;
     NRF24Menu nrf24Menu;
     RFIDMenu rfidMenu;
     RFMenu rfMenu;
+    ScriptsMenu scriptsMenu;
 #if !defined(LITE_VERSION)
     LoRaMenu loraMenu;
     EthernetMenu ethernetMenu;
