@@ -3,11 +3,32 @@
 #include "core/display.h"
 #include "core/mykeyboard.h"
 #include "core/net_utils.h"
+#include "core/radio_mem.h"
 #include "core/scrollableTextArea.h"
+#include "core/utils.h"
+#include "core/wifi/wifi_common.h"
+#include "core/wifi/wifi_mac.h"
 #include "esp_wifi.h"
 #include "lwip/etharp.h"
+#include "modules/ble/ble_common.h"
 #include <WiFi.h>
+#include <array>
 #include <globals.h>
+#include <vector>
+
+extern bool showHiddenNetworks;
+
+namespace {
+
+struct SurveyedApRecord {
+    String ssid;
+    String bssid;
+    int32_t rssi = 0;
+    int32_t channel = 0;
+    wifi_auth_mode_t authMode = WIFI_AUTH_OPEN;
+};
+
+} // namespace
 
 String autoMode2String(wifi_auth_mode_t authMode) {
     switch (authMode) {
@@ -46,7 +67,7 @@ String cypherType2String(wifi_cipher_type_t cipherType) {
 
 String phyModes2String(wifi_ap_record_t record) {
     String modes;
-    if (record.phy_11b || record.phy_11g || record.phy_11g || record.phy_11n) modes = "11";
+    if (record.phy_11b || record.phy_11g || record.phy_11n) modes = "11";
     if (record.phy_11b) modes += "b/";
     if (record.phy_11g) modes += "g/";
     if (record.phy_11n) modes += "n/";
@@ -72,21 +93,18 @@ String getChannelWidth(wifi_second_chan_t secondChannel) {
 }
 
 void fillInfo(ScrollableTextArea &area) {
-    wifi_ap_record_t ap_info;
+    wifi_ap_record_t ap_info = {};
     esp_err_t res;
     if ((res = esp_wifi_sta_get_ap_info(&ap_info)) != ESP_OK) {
         String err;
         switch (res) {
             case ESP_ERR_WIFI_CONN: err = "iface is not initialized"; break;
             case ESP_ERR_WIFI_NOT_CONNECT: err = "station disconnected"; break;
-            default: err = "failed with" + String(res); break;
+            default: err = "failed with " + String(res); break;
         }
 
         area.addLine(err);
-        area.show();
-
-        while (check(SelPress)) { vTaskDelay(pdMS_TO_TICKS(1)); }
-        while (!check(SelPress)) { vTaskDelay(pdMS_TO_TICKS(1)); }
+        return;
     }
 
     const auto mac = MAC(ap_info.bssid);
@@ -120,4 +138,107 @@ void displayAPInfo() {
     ScrollableTextArea area = ScrollableTextArea("AP INFO");
     fillInfo(area);
     area.show();
+}
+
+void passiveAPSurvey() {
+    returnToMenu = false;
+
+    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
+        stopBLEStack();
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+
+    if (!radioHasMemForWifi()) {
+        displayError("Low RAM: free BLE/SD first", true);
+        return;
+    }
+
+    const bool wasConnected = WiFi.isConnected();
+    if (!wasConnected) {
+        WiFi.mode(WIFI_MODE_STA);
+        applyConfiguredMAC();
+        WiFi.disconnect(false, false);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+
+    std::vector<SurveyedApRecord> records;
+    bool needScan = true;
+
+    while (!returnToMenu) {
+        if (needScan) {
+            records.clear();
+            displayTextLine("Passive AP Survey...");
+            // Passive beacon listen (passive = true): transmits zero probe/disruptive frames.
+            int count = WiFi.scanNetworks(false, showHiddenNetworks, true, 300);
+            if (count > 0) {
+                const int cap = count > 64 ? 64 : count;
+                records.reserve((size_t)cap);
+                for (int i = 0; i < cap; ++i) {
+                    SurveyedApRecord rec;
+                    rec.ssid = WiFi.SSID(i);
+                    if (rec.ssid.isEmpty()) rec.ssid = "<Hidden>";
+                    uint8_t *bssidPtr = WiFi.BSSID(i);
+                    rec.bssid = bssidPtr ? MAC(bssidPtr) : String("00:00:00:00:00:00");
+                    rec.rssi = WiFi.RSSI(i);
+                    rec.channel = WiFi.channel(i);
+                    rec.authMode = static_cast<wifi_auth_mode_t>(WiFi.encryptionType(i));
+                    records.push_back(rec);
+                }
+            }
+            WiFi.scanDelete();
+            needScan = false;
+        }
+
+        int selectedAp = -1;
+        bool exitSurvey = false;
+        options.clear();
+
+        String rescanLabel = "[Rescan] (" + String(records.size()) + " APs)";
+        options.push_back({rescanLabel.c_str(), [&]() { needScan = true; }});
+
+        for (size_t i = 0; i < records.size(); ++i) {
+            const auto &ap = records[i];
+            String lockTag = (ap.authMode == WIFI_AUTH_OPEN) ? "" : "#";
+            String label =
+                lockTag + ap.ssid + " (ch" + String(ap.channel) + "|" + String(ap.rssi) + "dB)";
+            options.push_back({label.c_str(), [&, i]() { selectedAp = static_cast<int>(i); }});
+        }
+
+        options.push_back({"Back", [&]() { exitSurvey = true; }});
+        addOptionToMainMenu();
+
+        loopOptions(options, MENU_TYPE_SUBMENU, "Passive Survey");
+        options.clear();
+
+        if (returnToMenu || exitSurvey) break;
+
+        if (selectedAp >= 0 && static_cast<size_t>(selectedAp) < records.size()) {
+            const auto &ap = records[static_cast<size_t>(selectedAp)];
+            ScrollableTextArea detail("AP SURVEY");
+            detail.addLine("Mode: PASSIVE (0 TX)");
+            detail.addLine("SSID: " + ap.ssid);
+            detail.addLine("BSSID: " + ap.bssid);
+            detail.addLine("Channel: " + String(ap.channel));
+            detail.addLine("RSSI: " + String(ap.rssi) + " dBm");
+            detail.addLine("Auth: " + autoMode2String(ap.authMode));
+            detail.addLine("Vendor: " + getManufacturer(ap.bssid));
+            detail.draw(true);
+            check(SelPress);
+            check(EscPress);
+            while (!returnToMenu) {
+                if (check(SelPress) || check(EscPress)) break;
+                if (check(PrevPress) || check(UpPress)) detail.scrollUp();
+                else if (check(NextPress) || check(DownPress)) detail.scrollDown();
+                detail.draw(false);
+                vTaskDelay(pdMS_TO_TICKS(15));
+            }
+            check(SelPress);
+            check(EscPress);
+        } else if (!needScan) {
+            // User exited loopOptions via Esc / [x]
+            break;
+        }
+    }
+
+    if (!wasConnected && !wifiConnected) { wifiDisconnect(); }
 }
