@@ -4,7 +4,10 @@
 #include "core/sd_functions.h"
 #include "core/utils.h"
 #include "modules/ble/ble_common.h"
+#include "modules/eye_of_ra/crypto_attack/eye_ra_crypto.h"
+#include "modules/eye_of_ra/crypto_attack/eye_ra_protocol.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
+#include "modules/eye_of_ra/ui/crypto_link_view.h"
 #include "modules/eye_of_ra/ui/lab_notice.h"
 #include <SD.h>
 #include <WiFi.h>
@@ -28,7 +31,7 @@ void EyeOfRaMenu::optionsMenu() {
 #if !defined(LITE_VERSION)
     options.push_back({"BLE Discovery", ble_scan});
 #endif
-    options.push_back({"3-CYD Crypto Link", [this]() { cryptoLinkInfoAction(); }});
+    options.push_back({"3-CYD Crypto Link", [this]() { cryptoLinkMenuAction(); }});
     options.push_back({"SD Storage Check", [this]() { sdStatusAction(); }});
     options.push_back({"Lab Notice", []() { gLabNoticeAccepted = eye_of_ra::showAuthorizedLabNotice(); }});
     options.push_back({"About Eye of Ra", eye_of_ra::showEyeOfRaAbout});
@@ -67,16 +70,80 @@ void EyeOfRaMenu::wifiSurveyAction() {
     );
 }
 
-void EyeOfRaMenu::cryptoLinkInfoAction() {
+void EyeOfRaMenu::cryptoLinkMenuAction() {
+    bool exitSubmenu = false;
+    while (!exitSubmenu && !returnToMenu) {
+        options.clear();
+        options.push_back(
+            {"Transceiver (TX + RX)", []() { eye_of_ra::runCryptoLinkTransceiverView(1); }}
+        );
+        options.push_back({"Sniffer / Logger (CYD #3)", []() {
+            eye_of_ra::showTelemetryScreen(
+                "CYD #3 // SNIFFER & SD LOGGER",
+                {
+                    {"MODE:", "802.11 Promiscuous (0xD0 / OUI)"},
+                    {"FILT:", "Strict 0x5241 ('RA') v1 only"},
+                    {"KEY :", "Toggle OFF=LOCKED / ON=DECRYPT"},
+                    {"CSV :", eye_of_ra::kSnifferCsvPath},
+                    {"HOOK:", "extractEyeRaFrom80211Action()"},
+                },
+                "SNIFFER CONTRACT READY",
+                "Tap screen or OK to return"
+            );
+        }});
+        options.push_back({"Crypto Self-Test", [this]() { cryptoSelfTestAction(); }});
+        options.push_back({"Wire Spec (0x5241)", [this]() { cryptoWireSpecAction(); }});
+        options.push_back({"Back", [&exitSubmenu]() { exitSubmenu = true; }});
+
+        const int sel = loopOptions(options, MENU_TYPE_SUBMENU, "3-CYD Crypto Link", 0, false);
+        if (sel < 0) { exitSubmenu = true; }
+    }
+
+    if (!returnToMenu) { optionsMenu(); }
+}
+
+void EyeOfRaMenu::cryptoSelfTestAction() {
+    const eye_of_ra::CryptoSelfTestReport rep = eye_of_ra::runEyeRaCryptoSelfTest();
+
+    Serial.printf(
+        "[EyeOfRa][SelfTest] PSK=%d PLAIN=%d XOR=%d GCM=%d LOCKED=%d TAMPER=%d SNIFF=%d FreeHeap=%lu\n",
+        rep.psk_ok,
+        rep.plain_ok,
+        rep.weak_xor_ok,
+        rep.aes_gcm_ok,
+        rep.locked_no_key_ok,
+        rep.tamper_reject_ok,
+        rep.sniffer_filter_ok,
+        static_cast<unsigned long>(rep.free_heap_bytes)
+    );
+
     eye_of_ra::showTelemetryScreen(
-        "EYE OF RA // 3-CYD CRYPTO LINK",
+        "EYE OF RA // CRYPTO SELF-TEST",
         {
-            {"SPEC:", "EyeRaFrame (0x5241) ch 6"},
-            {"MODE:", "PLAIN / WEAK_XOR / AES-GCM"},
-            {"HW  :", "ESP-NOW TX/RX + Sniffer"},
-            {"STAT:", "Ready for crypto_attack/"},
+            {"PSK :", rep.psk_ok ? "SHA-256 OK (256-bit)" : "FAIL"},
+            {"CLR :", (rep.plain_ok && rep.weak_xor_ok) ? "PLAIN + WEAK_XOR OK" : "FAIL"},
+            {"GCM :", rep.aes_gcm_ok ? "AES-256-GCM AEAD OK" : "FAIL"},
+            {"LOCK:", rep.locked_no_key_ok ? "Key-OFF Lockout OK" : "FAIL"},
+            {"TAMP:", rep.tamper_reject_ok ? "1-Bit Tamper Rejected" : "FAIL"},
+            {"802 :", rep.sniffer_filter_ok ? "0x5241 Filter OK" : "FAIL"},
+            {"HEAP:", String(rep.free_heap_bytes / 1024) + " KB free"},
         },
-        "3-CYD LAB MODULE HOOK",
+        rep.allPassed() ? "ALL CRYPTO GATES PASSED" : "CRYPTO SELF-TEST FAILED",
+        "Tap screen or OK to return"
+    );
+}
+
+void EyeOfRaMenu::cryptoWireSpecAction() {
+    eye_of_ra::showTelemetryScreen(
+        "EYE OF RA // WIRE CONTRACT",
+        {
+            {"MAG :", "0x5241 ('RA' LE) | Ver 0x01"},
+            {"SIZE:", "22B Hdr + 1..160B + 16B Tag"},
+            {"MAX :", String(eye_of_ra::kEyeRaMaxWireLen) + " B (< 250B ESP-NOW)"},
+            {"CHAN:", "Ch " + String(eye_of_ra::kEyeRaDefaultChannel) + " | AAD = 22B Header"},
+            {"SUIT:", "0=PLAIN 1=XOR 2=AES-256-GCM"},
+        },
+        "EYERAFRAME v1 LOCKED",
         "Tap screen or OK to return"
     );
 }
