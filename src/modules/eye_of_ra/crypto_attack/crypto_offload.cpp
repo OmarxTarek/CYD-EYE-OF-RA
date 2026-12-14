@@ -81,13 +81,21 @@ bool OffloadClient::submitJob(const String &baseUrl, const CaptureTarget &target
     if (WiFi.status() != WL_CONNECTED) { return false; }
 
     const String normalized = normalizeBaseUrl(baseUrl);
-    if (normalized.isEmpty() || target.payload.isEmpty()) { return false; }
+    String algorithm = target.algorithm;
+    String targetName = target.target;
+    String payload = target.payload;
+    algorithm.trim();
+    targetName.trim();
+    payload.trim();
+    if (normalized.isEmpty() || algorithm.isEmpty() || targetName.isEmpty() || payload.isEmpty()) {
+        return false;
+    }
 
     JsonDocument reqDoc;
     reqDoc["kind"] = targetKindToString(target.kind);
-    reqDoc["algorithm"] = target.algorithm;
-    reqDoc["target"] = target.target;
-    reqDoc["payload"] = target.payload;
+    reqDoc["algorithm"] = algorithm;
+    reqDoc["target"] = targetName;
+    reqDoc["payload"] = payload;
 
     String reqBody;
     serializeJson(reqDoc, reqBody);

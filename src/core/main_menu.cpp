@@ -1,12 +1,18 @@
 #include "main_menu.h"
 #include "display.h"
+#include "modules/eye_of_ra/eye_of_ra.h"
 #include "utils.h"
 #include <globals.h>
 
 MainMenu::MainMenu() {
     _menuItems = {
+        &eyeOfRaMenu,
         &wifiMenu,
         &bleMenu,
+        &fileMenu,
+        &othersMenu,
+        &configMenu,
+#if !defined(EYE_OF_RA_CYD_SLIM)
         &rfMenu,
         &nrf24Menu,
 #if !defined(LITE_VERSION)
@@ -21,16 +27,14 @@ MainMenu::MainMenu() {
 #endif
         &gpsMenu,
         &rfidMenu,
-        &fileMenu,
 #if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER)
         &scriptsMenu,
 #endif
         &clockMenu,
-        &othersMenu,
 #if !defined(LITE_VERSION)
         &wireToolsMenu,
 #endif
-        &configMenu,
+#endif
     };
 
     _totalItems = _menuItems.size();
@@ -102,7 +106,7 @@ void MainMenu::begin(void) {
         mainMenuGridColumns = 0;
     }
 
-    _currentIndex = loopOptions(options, MENU_TYPE_MAIN, "Main Menu", _currentIndex);
+    _currentIndex = loopOptions(options, MENU_TYPE_MAIN, eye_of_ra::kProjectName, _currentIndex);
 };
 
 /*********************************************************************
@@ -137,7 +141,9 @@ void MainMenu::buildGridLayout(int itemCount) {
 
     int areaX = BORDER_OFFSET_FROM_SCREEN_EDGE + 2;
     int areaY = STATUS_BAR_HEIGHT - 2; // first line free under the status bar separator
-    int areaW = tftWidth - 2 * areaX - PAGE_TAP_W;
+    // Only reserve the right-edge scrollbar/page strip when items won't fit on a single page
+    const int reserveScrollW = (itemCount > 6) ? PAGE_TAP_W : 0;
+    int areaW = tftWidth - 2 * areaX - reserveScrollW;
     int areaH = tftHeight - areaY - areaX;
 
     // Try every column count down to the MIN_CELL_W floor and keep the one whose resulting cells
@@ -251,23 +257,26 @@ void MainMenu::drawGridCell(int index, bool selected) {
     options[index].w = _grid.cellW;
     options[index].h = _grid.cellH;
 
-    uint16_t bgColor = selected ? bruceConfig.priColor : bruceConfig.bgColor;
+    uint16_t bgColor = selected ? bruceConfig.priColor : 0x0840;
     uint16_t fgColor = selected ? bruceConfig.bgColor : bruceConfig.priColor;
 
     tft.fillRect(x, y, _grid.cellW, _grid.cellH, bruceConfig.bgColor);
-    if (selected) tft.fillRoundRect(x + 1, y + 1, _grid.cellW - 2, _grid.cellH - 2, 3, bgColor);
+    tft.fillRoundRect(x + 2, y + 2, _grid.cellW - 4, _grid.cellH - 4, 4, bgColor);
+    if (!selected) {
+        tft.drawRoundRect(x + 2, y + 2, _grid.cellW - 4, _grid.cellH - 4, 4, bruceConfig.secColor);
+    }
 
     MenuItemInterface *item = static_cast<MenuItemInterface *>(options[index].hoverPointer);
     if (item)
-        item->drawIconInBox(x + _grid.cellW / 2, y + 3 + _grid.iconBox / 2, _grid.iconBox, fgColor, bgColor);
+        item->drawIconInBox(x + _grid.cellW / 2, y + 4 + _grid.iconBox / 2, _grid.iconBox - 4, fgColor, bgColor);
 
-    int maxChars = (_grid.cellW - 4) / (LW * _grid.labelSize);
+    int maxChars = (_grid.cellW - 8) / (LW * _grid.labelSize);
     tft.setTextSize(_grid.labelSize);
     tft.setTextColor(fgColor, bgColor);
     tft.drawCentreString(
         options[index].label.substring(0, maxChars),
         x + _grid.cellW / 2,
-        y + _grid.cellH - LH * _grid.labelSize - 3,
+        y + _grid.cellH - LH * _grid.labelSize - 5,
         1
     );
 }

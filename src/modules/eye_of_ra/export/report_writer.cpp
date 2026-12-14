@@ -111,6 +111,7 @@ bool writeRecordJson(const AuditRecord &rec, String &outSavedPath) {
             String(kReportsDir) + "/audit_" + moduleName + "_" + String(ts) + "_" + String(suffix) + ".json";
         ++suffix;
     }
+    if (SD.exists(candidatePath)) { return false; }
 
     JsonDocument doc;
     doc["project"] = kProjectName;

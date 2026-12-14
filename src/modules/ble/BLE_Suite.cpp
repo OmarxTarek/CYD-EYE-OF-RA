@@ -20,7 +20,9 @@
 #include "core/utils.h"
 #include "core/wifi/wifi_common.h"
 #include "fastpair_crypto.h"
+#if !defined(EYE_OF_RA_CYD_SLIM)
 #include "modules/NRF24/nrf_jammer_api.h"
+#endif
 #include <SD.h>
 #include <algorithm>
 #include <functional>
@@ -2475,6 +2477,11 @@ bool MultiConnectionAttack::advertisingSpam(std::vector<NimBLEAddress> targets) 
 }
 
 bool MultiConnectionAttack::nrf24JamAttack(int jamMode) {
+#if defined(EYE_OF_RA_CYD_SLIM)
+    (void)jamMode;
+    showAttackResult(false, "NRF24 module not available");
+    return false;
+#else
     AutoCleanup cleanup([]() { BLEStateManager::deinitBLE(true); });
 
     if (!confirmAttack("Jam BLE frequencies? This may disrupt nearby devices.")) return false;
@@ -2517,9 +2524,15 @@ bool MultiConnectionAttack::nrf24JamAttack(int jamMode) {
     }
     showAttackResult(false, "Failed to start BLE jamming");
     return false;
+#endif
 }
 
 bool MultiConnectionAttack::jamAndConnect(NimBLEAddress target) {
+#if defined(EYE_OF_RA_CYD_SLIM)
+    (void)target;
+    showAttackResult(false, "NRF24 module not available");
+    return false;
+#else
     AutoCleanup cleanup([]() { BLEStateManager::deinitBLE(true); });
 
     if (!confirmAttack("Jam BLE while attempting exploit connection?")) return false;
@@ -2556,6 +2569,7 @@ bool MultiConnectionAttack::jamAndConnect(NimBLEAddress target) {
     }
     showAttackResult(false, "Jam & Connect attack failed");
     return false;
+#endif
 }
 
 void MultiConnectionAttack::cleanup() {

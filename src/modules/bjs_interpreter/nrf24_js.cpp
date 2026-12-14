@@ -1,6 +1,13 @@
 #if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER)
 #include "nrf24_js.h"
 #include "helpers_js.h"
+#if defined(EYE_OF_RA_CYD_SLIM)
+JSValue native_nrf24Begin(JSContext *, JSValue *, int, JSValue *) { return JS_NewBool(false); }
+JSValue native_nrf24Send(JSContext *, JSValue *, int, JSValue *) { return JS_NewBool(false); }
+JSValue native_nrf24Receive(JSContext *, JSValue *, int, JSValue *) { return JS_UNDEFINED; }
+JSValue native_nrf24SetChannel(JSContext *, JSValue *, int, JSValue *) { return JS_UNDEFINED; }
+JSValue native_nrf24IsConnected(JSContext *, JSValue *, int, JSValue *) { return JS_NewBool(false); }
+#else
 #include "modules/NRF24/nrf_common.h"
 
 JSValue native_nrf24Begin(JSContext *ctx, JSValue *this_val, int argc, JSValue *argv) {
@@ -118,5 +125,6 @@ JSValue native_nrf24SetChannel(JSContext *ctx, JSValue *this_val, int argc, JSVa
 JSValue native_nrf24IsConnected(JSContext *ctx, JSValue *this_val, int argc, JSValue *argv) {
     return JS_NewBool(NRFradio.isChipConnected());
 }
+#endif
 
 #endif
