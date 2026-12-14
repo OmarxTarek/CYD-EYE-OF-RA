@@ -438,7 +438,7 @@ void BruceConfig::fromFile(bool checkFS) {
         log_e("Fail to load qrCodes");
     }
 
-    // One-time migration from legacy Bruce config to Eye of Ra Black + Yellow + Grid Home
+    // One-time migrations from legacy Bruce config to Eye of Ra defaults
     const int loadedUiVersion =
         setting["eyeOfRaUiVersion"].isNull() ? 0 : setting["eyeOfRaUiVersion"].as<int>();
     if (loadedUiVersion < 1) {
@@ -446,7 +446,32 @@ void BruceConfig::fromFile(bool checkFS) {
         secColor = DEFAULT_SECCOLOR;
         bgColor = 0x0000;
         mainMenuStyle = MAIN_MENU_GRID;
-        eyeOfRaUiVersion = 1;
+        count++;
+    }
+    if (loadedUiVersion < 2) {
+        if (wifiAp.ssid == "BruceNet") {
+            wifiAp = {"EyeOfRaLab", "eyeofralab"};
+        }
+        if (webUI.pwd == "bruce") {
+            webUI.pwd = "eyeofra";
+        }
+        // Replace legacy Bruce default QR codes with Eye of Ra repo & lab entries
+        bool hasLegacyQr = false;
+        for (const auto &entry : qrCodes) {
+            if (entry.menuName.startsWith("Bruce") || entry.menuName == "Rickroll" ||
+                entry.content.indexOf("pr3y/Bruce") >= 0 || entry.content.indexOf("bruce.computer") >= 0) {
+                hasLegacyQr = true;
+                break;
+            }
+        }
+        if (hasLegacyQr || qrCodes.empty()) {
+            qrCodes = {
+                {"EyeOfRa Repo", "https://github.com/OmarxTarek/CYD-EYE-OF-RA"},
+                {"EyeOfRa AP",   "WIFI:T:WPA;S:EyeOfRaLab;P:eyeofralab;;"},
+                {"AXIS Lab",     "EYE OF RA - AUTHORIZED LAB USE ONLY"},
+            };
+        }
+        eyeOfRaUiVersion = 2;
         count++;
     } else {
         eyeOfRaUiVersion = loadedUiVersion;

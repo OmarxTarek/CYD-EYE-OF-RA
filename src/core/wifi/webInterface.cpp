@@ -10,6 +10,7 @@
 #include "core/wifi/wifi_common.h" // using common wifisetup
 #include "esp_task_wdt.h"
 #include "webFiles.h"
+#include "modules/eye_of_ra/eye_of_ra.h"
 #include <MD5Builder.h>
 #include <cstddef>
 #include <esp32-hal-psram.h>
@@ -25,7 +26,7 @@ const int default_webserverporthttp = 80;
 IPAddress AP_GATEWAY(172, 0, 0, 1); // Gateway
 
 AsyncWebServer *server = nullptr; // initialise webserver
-const char *host = "bruce";
+const char *host = "eyeofra";
 String uploadFolder = "";
 static bool mdnsRunning = false;
 
@@ -287,12 +288,12 @@ void drawWebUiScreen(bool mode_ap) {
 
     if (mode_ap) {
         tft.setCursor(padX, currentY);
-        tft.print("Net: BruceNet/brucenet");
+        tft.print("Net: " + bruceConfig.wifiAp.ssid + "/" + bruceConfig.wifiAp.pwd);
         currentY += LH * FP + 6;
     }
 
     tft.setCursor(padX, currentY);
-    if (mdnsRunning) tft.print("Url: http://bruce.local");
+    if (mdnsRunning) tft.print("Url: http://eyeofra.local");
     currentY += LH * FP + 6;
 
     tft.setCursor(padX, currentY);
@@ -348,25 +349,41 @@ void serveWebUIFile(
 ) {
     AsyncWebServerResponse *response = nullptr;
     FS *fs = NULL;
-    if (setupSdCard()) {
-        if (SD.exists("/BruceWebUI/" + filename)) fs = &SD;
+    String customPath = "";
+    // Avoid calling setupSdCard() on every HTTP request (prevents SPI re-init stalls)
+    if (sdcardMounted) {
+        if (SD.exists("/EyeOfRaWebUI/" + filename)) {
+            fs = &SD;
+            customPath = "/EyeOfRaWebUI/" + filename;
+        } else if (SD.exists("/BruceWebUI/" + filename)) {
+            fs = &SD;
+            customPath = "/BruceWebUI/" + filename;
+        }
+    } else if (LittleFS.exists("/EyeOfRaWebUI/" + filename)) {
+        fs = &LittleFS;
+        customPath = "/EyeOfRaWebUI/" + filename;
     } else if (LittleFS.exists("/BruceWebUI/" + filename)) {
         fs = &LittleFS;
+        customPath = "/BruceWebUI/" + filename;
     }
     if (fs) {
-        response = request->beginResponse(*fs, "/BruceWebUI/" + filename, contentType);
+        response = request->beginResponse(*fs, customPath, contentType);
     } else {
         if (filename == "theme.css") {
             String css = ":root{--color:" + color565ToWebHex(bruceConfig.priColor) +
                          ";--sec-color:" + color565ToWebHex(bruceConfig.secColor) +
                          ";--background:" + color565ToWebHex(bruceConfig.bgColor) + ";}";
             AsyncWebServerResponse *themeResponse = request->beginResponse(200, "text/css", css);
+            themeResponse->addHeader("Cache-Control", "no-cache");
             request->send(themeResponse);
             return;
         }
         response = request->beginResponse(200, String(contentType), originaFile, originalFileSize);
         if (gzip) {
             if (!response->addHeader("Content-Encoding", "gzip")) log_e("Failed to add gzip header");
+        }
+        if (filename == "index.css" || filename == "index.js") {
+            response->addHeader("Cache-Control", "public, max-age=3600");
         }
     }
     request->send(response);
@@ -461,25 +478,28 @@ void configureWebServer() {
     server->on("/systeminfo", HTTP_GET, [](AsyncWebServerRequest *request) {
         if (checkUserWebAuth(request)) {
             char response_body[300];
-            uint64_t LittleFSTotalBytes = LittleFS.totalBytes();
-            uint64_t LittleFSUsedBytes = LittleFS.usedBytes();
-            uint64_t SDTotalBytes = SD.totalBytes();
-            uint64_t SDUsedBytes = SD.usedBytes();
+            const uint64_t LittleFSTotalBytes = LittleFS.totalBytes();
+            const uint64_t LittleFSUsedBytes = LittleFS.usedBytes();
+            const uint64_t LittleFSFreeBytes =
+                LittleFSTotalBytes > LittleFSUsedBytes ? (LittleFSTotalBytes - LittleFSUsedBytes) : 0;
+            const uint64_t SDTotalBytes = sdcardMounted ? SD.totalBytes() : 0;
+            const uint64_t SDUsedBytes = sdcardMounted ? SD.usedBytes() : 0;
+            const uint64_t SDFreeBytes = SDTotalBytes > SDUsedBytes ? (SDTotalBytes - SDUsedBytes) : 0;
             snprintf(
                 response_body,
                 sizeof(response_body),
                 "{\"%s\":\"%s\",\"SD\":{\"%s\":\"%s\",\"%s\":\"%s\",\"%s\":\"%s\"},"
                 "\"LittleFS\":{\"%s\":\"%s\",\"%s\":\"%s\",\"%s\":\"%s\"}}",
                 "BRUCE_VERSION",
-                BRUCE_VERSION,
+                eye_of_ra::kVersion,
                 "free",
-                humanReadableSize(SDTotalBytes - SDUsedBytes).c_str(),
+                humanReadableSize(SDFreeBytes).c_str(),
                 "used",
                 humanReadableSize(SDUsedBytes).c_str(),
                 "total",
                 humanReadableSize(SDTotalBytes).c_str(),
                 "free",
-                humanReadableSize(LittleFSTotalBytes - LittleFSUsedBytes).c_str(),
+                humanReadableSize(LittleFSFreeBytes).c_str(),
                 "used",
                 humanReadableSize(LittleFSUsedBytes).c_str(),
                 "total",

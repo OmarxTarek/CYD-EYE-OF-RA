@@ -532,12 +532,12 @@ async function reloadScreen() {
   btnForceReload.classList.add("reloading");
   try {
     let binResponse = await fetch((IS_DEV ? "/bruce" : "") + "/getscreen");
+    if (!binResponse.ok) throw new Error("HTTP " + binResponse.status);
     let arrayBuffer = await binResponse.arrayBuffer();
     let screenData = new Uint8Array(arrayBuffer);
     await renderTFT(screenData);
   } catch (error) {
     console.error("Failed to reload screen:", error);
-    alert("Failed to reload screen: " + error.message);
   } finally {
     btnForceReload.classList.remove("reloading");
     SCREEN_RELOAD = false;
@@ -559,8 +559,11 @@ async function taskReloader() {
   }
 
   await reloadScreen();
-  setTimeout(taskReloader, timer);
-  // better use setTimeout instead of setInterval to avoid overlapping calls
+  if ($(".dialog.navigator:not(.hidden)") && parseInt(eConfigAutoReload.value) > 0) {
+    AUTO_RELOAD_SCREEN = setTimeout(taskReloader, timer);
+  } else {
+    AUTO_RELOAD_SCREEN = null;
+  }
 }
 async function autoReloadScreen() {
   let timer = parseInt(eConfigAutoReload.value);
