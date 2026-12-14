@@ -9,7 +9,11 @@ This firmware is **not a clean-room project**: it is based on, and contains subs
 ## Scope & Hardware Focus (`CYD-2432S028` Only)
 
 To keep our semester scope focused and ensure **every menu item works on real hardware without extra modules**:
-- **Enabled native features:** Wi-Fi survey/spectrum/IDS, BLE discovery, microSD file/report export, Settings/Touch calibration, and our original **3-CYD Encrypted Link & Passive Sniffer/Decryptor Lab** ([`docs/CRYPTO_LINK_SPEC.md`](./docs/CRYPTO_LINK_SPEC.md)).
+- **4-Module Eye of Ra Home Hub (`EOR` / `WiFi` / `BLE` / `Files`):**
+  - **Custom Main Menu Layouts (`EOR → Edit UI & Display`):** Switch live between **Design A (Command Quad 2×2)** and **Design B (Oracle Split-Deck)** with an authentic scaled Eye of Ra boot-logo tile icon.
+  - **Per-CYD Customization:** Choose from **5 color presets** (`Yellow`, `Blue`, `Green`, `Red`, `White`) that dynamically tint the boot logo, menus, submenus, and live telemetry views; set a **Board Tag** (`CYD #1 TX`, `CYD #2 RX`, `CYD #3 SNF`) in the status bar; and switch between **Horizontal (320×240)** and **Vertical (240×320)** orientations.
+  - **Universal 4-Button Touch Bar (`ESC | PREV | SEL | NEXT`):** Dedicated `ESC` button on every screen alongside direct tap-to-select cards and a right-edge scroll rail.
+- **Enabled native features:** **3-CYD Encrypted Link & Passive Sniffer/Decryptor Lab** (with 5-packet capture history review & SD CSV/JSON logging, [`docs/CRYPTO_LINK_SPEC.md`](./docs/CRYPTO_LINK_SPEC.md)), passive **Wi-Fi Survey (0 TX)** with RSSI sorting & SD JSON export, Channel Analyzer & Jam Detect, **BLE Discovery** with RSSI sorting & SD export, microSD / LittleFS manager, and **Eye of Ra WebUI** (`http://eyeofra.local`) with one-tap `EOR Captures` / `EOR Reports` shortcuts.
 - **Hidden external-hardware menus (`-DEYE_OF_RA_LEAN_MENU=1` + `-DDISABLE_INTERPRETER=1` in `boards/CYD-2432S028/CYD-2432S028.ini`):** NFC/RFID, Sub-GHz RF, NRF24, LoRa, FM, IR, Ethernet, GPS, Wire Tools, and QuickJS scripts are disabled from `CYD-2432S028` so judges never hit dead hardware menus and our team has generous 4 MB flash headroom.
 
 ## License

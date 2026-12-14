@@ -293,6 +293,17 @@ void boot_screen() {
     const int16_t logoX = (screenW - logoW) / 2;
     const int16_t logoY = (screenH >= logoH + 36) ? 4 : 2;
 
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t sec = bruceConfig.secColor;
+    const uint16_t bg = bruceConfig.bgColor;
+    auto scale565 = [](uint16_t c, uint8_t num, uint8_t den) -> uint16_t {
+        uint16_t r = (((c >> 11) & 0x1F) * num) / den;
+        uint16_t g = (((c >> 5) & 0x3F) * num) / den;
+        uint16_t b = ((c & 0x1F) * num) / den;
+        return (uint16_t)((r << 11) | (g << 5) | b);
+    };
+    const uint16_t logoPalette[4] = {bg, scale565(pri, 3, 10), scale565(pri, 6, 10), pri};
+
     uint32_t bitIdx = 0;
     for (int16_t r = 0; r < eye_of_ra::kEyeLogoRows; ++r) {
         const int16_t py = logoY + r * cellH;
@@ -301,26 +312,27 @@ void boot_screen() {
             const uint8_t shade = (packed >> ((bitIdx & 0x03) << 1)) & 0x03;
             ++bitIdx;
             if (shade != 0) {
-                tft.fillRect(logoX + c * cellW, py, cellW, cellH, eye_of_ra::kEyeLogoShades[shade]);
+                tft.fillRect(logoX + c * cellW, py, cellW, cellH, logoPalette[shade]);
             }
         }
     }
 
-    // Compact "EYE OF RA" title + version underneath the full-size logo
+    // Compact "EYE OF RA" title + per-CYD board tag/version underneath the full-size logo
     const int16_t titleY = logoY + logoH + 4;
-    tft.setTextColor(eye_of_ra::kColorYellow, eye_of_ra::kColorBg);
+    tft.setTextColor(pri, bg);
     tft.setTextSize(FM);
     tft.drawCentreString("E Y E   O F   R A", screenW / 2, titleY, 1);
 
     const int16_t subY = titleY + 18;
     if (subY + 8 <= screenH) {
         tft.setTextSize(FP);
-        tft.setTextColor(eye_of_ra::kColorYellowSec, eye_of_ra::kColorBg);
-        tft.drawCentreString(
-            String("v") + eye_of_ra::kVersion + " // AUTHORIZED LAB USE ONLY", screenW / 2, subY, 1
-        );
+        tft.setTextColor(sec, bg);
+        const String bootSub = bruceConfig.boardTag.isEmpty()
+                                   ? (String("v") + eye_of_ra::kVersion + " // AUTHORIZED LAB USE ONLY")
+                                   : (bruceConfig.boardTag + " // AUTHORIZED LAB USE ONLY");
+        tft.drawCentreString(bootSub, screenW / 2, subY, 1);
     }
-    tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+    tft.setTextColor(pri, bg);
 }
 
 /*********************************************************************

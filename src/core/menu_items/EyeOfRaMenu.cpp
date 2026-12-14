@@ -2,6 +2,7 @@
 
 #include "core/display.h"
 #include "core/menu_items/ConfigMenu.h"
+#include "core/mykeyboard.h"
 #include "core/settings.h"
 #include "core/utils.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
@@ -101,6 +102,22 @@ void EyeOfRaMenu::editUiDisplayMenu() {
                      {"Back",                 []() {}},
                  };
                  loopOptions(oriOpts, MENU_TYPE_SUBMENU, "Orientation");
+             }},
+            {"Board Tag (Role)",
+             []() {
+                 std::vector<Option> tagOpts = {
+                     {"Default (EYE OF RA)", []() { bruceConfig.setBoardTag(""); },           bruceConfig.boardTag.isEmpty()},
+                     {"CYD #1 TX (Sender)",  []() { bruceConfig.setBoardTag("CYD #1 TX"); },  bruceConfig.boardTag == "CYD #1 TX"},
+                     {"CYD #2 RX (Receiver)",[]() { bruceConfig.setBoardTag("CYD #2 RX"); },  bruceConfig.boardTag == "CYD #2 RX"},
+                     {"CYD #3 SNF (Sniffer)",[]() { bruceConfig.setBoardTag("CYD #3 SNF"); }, bruceConfig.boardTag == "CYD #3 SNF"},
+                     {"Custom Tag...",
+                      []() {
+                          String custom = keyboard(bruceConfig.boardTag, 14, "Board Status Tag:");
+                          if (custom != "\x1B") { bruceConfig.setBoardTag(custom); }
+                      }},
+                     {"Back", []() {}},
+                 };
+                 loopOptions(tagOpts, MENU_TYPE_SUBMENU, "Board Tag");
              }},
             {"Brightness",      []() { setBrightnessMenu(); }  },
             {"Dim Time",        []() { setDimmerTimeMenu(); }  },

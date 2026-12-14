@@ -70,6 +70,7 @@ JsonDocument BruceConfig::toJson() const {
     setting["colorInverted"] = colorInverted;
     setting["mainMenuStyle"] = mainMenuStyle;
     setting["eyeOfRaUiVersion"] = eyeOfRaUiVersion;
+    setting["boardTag"] = boardTag;
 
     setting["badUSBBLEKeyboardLayout"] = badUSBBLEKeyboardLayout;
     setting["badUSBBLEKeyDelay"] = badUSBBLEKeyDelay;
@@ -393,6 +394,10 @@ void BruceConfig::fromFile(bool checkFS) {
     } else {
         count++;
         log_e("Fail");
+    }
+    if (!setting["boardTag"].isNull()) {
+        boardTag = setting["boardTag"].as<String>();
+        if (boardTag.length() > 14) { boardTag = boardTag.substring(0, 14); }
     }
 
     if (!setting["badUSBBLEKeyboardLayout"].isNull()) {
@@ -842,6 +847,13 @@ void BruceConfig::setMainMenuStyle(int value) {
 void BruceConfig::validateMainMenuStyle() {
     if (mainMenuStyle < MAIN_MENU_CAROUSEL || mainMenuStyle > MAIN_MENU_SPLIT_DECK)
         mainMenuStyle = MAIN_MENU_GRID;
+}
+
+void BruceConfig::setBoardTag(const String &value) {
+    boardTag = value;
+    boardTag.trim();
+    if (boardTag.length() > 14) { boardTag = boardTag.substring(0, 14); }
+    saveFile();
 }
 
 void BruceConfig::setBadUSBBLEKeyboardLayout(int value) {

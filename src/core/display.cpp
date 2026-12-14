@@ -1401,7 +1401,12 @@ void drawStatusBar() {
         tft.print(timeStr);
     } else {
         setTftDisplay(BORDER_PAD_X, BORDER_PAD_X, bruceConfig.priColor, FP, bruceConfig.bgColor);
-        tft.print(String(eye_of_ra::kProjectName) + " " + String(eye_of_ra::kVersion));
+        tft.fillRect(BORDER_PAD_X, BORDER_PAD_X, LW * FP * 16, LH * FP, bruceConfig.bgColor);
+        if (!bruceConfig.boardTag.isEmpty()) {
+            tft.print(bruceConfig.boardTag);
+        } else {
+            tft.print(String(eye_of_ra::kProjectName) + " " + String(eye_of_ra::kVersion));
+        }
     }
 
     int iconCount = 0;
