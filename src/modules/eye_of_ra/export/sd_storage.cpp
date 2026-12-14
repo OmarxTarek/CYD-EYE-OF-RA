@@ -3,7 +3,7 @@
 #include "core/display.h"
 #include "core/sd_functions.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
-#include "modules/eye_of_ra/export/report_writer.h"
+#include "modules/eye_of_ra/export/sniffer_logger.h"
 #include <SD.h>
 #include <globals.h>
 #include <vector>
@@ -40,7 +40,7 @@ bool hasMinimumFreeSpace(uint64_t requiredBytes) {
 
 bool prepareSdExportDirs() {
     if (!sdcardMounted && !setupSdCard()) { return false; }
-    return ensureExportDirs();
+    return ensureCaptureDirs();
 }
 
 void showSdStorageStatus() {
@@ -76,8 +76,8 @@ void showSdStorageStatus() {
         } else {
             if (!info.dirsReady) {
                 menuOpts.emplace_back("Create /EyeOfRa Dirs", [&stayInMenu]() {
-                    if (ensureExportDirs()) {
-                        displaySuccess("/EyeOfRa/reports ready", true);
+                    if (ensureCaptureDirs()) {
+                        displaySuccess("/EyeOfRa dirs ready", true);
                     } else {
                         displayError("Failed creating export dirs", true);
                     }
