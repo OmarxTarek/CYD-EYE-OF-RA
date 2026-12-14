@@ -4,6 +4,8 @@
 #include "core/sd_functions.h"
 #include "core/utils.h"
 #include "modules/ble/ble_common.h"
+#include "modules/eye_of_ra/crypto_attack/crypto_link.h"
+#include "modules/eye_of_ra/export/sniffer_logger.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include "modules/eye_of_ra/ui/lab_notice.h"
 #include <SD.h>
@@ -24,11 +26,11 @@ void EyeOfRaMenu::optionsMenu() {
 
     returnToMenu = false;
     options.clear();
+    options.push_back({"3-CYD Crypto Link", eye_of_ra::runCryptoLinkMenu});
     options.push_back({"Wi-Fi Survey (Lab)", [this]() { wifiSurveyAction(); }});
 #if !defined(LITE_VERSION)
     options.push_back({"BLE Discovery", ble_scan});
 #endif
-    options.push_back({"3-CYD Crypto Link", [this]() { cryptoLinkInfoAction(); }});
     options.push_back({"SD Storage Check", [this]() { sdStatusAction(); }});
     options.push_back({"Lab Notice", []() { gLabNoticeAccepted = eye_of_ra::showAuthorizedLabNotice(); }});
     options.push_back({"About Eye of Ra", eye_of_ra::showEyeOfRaAbout});
@@ -67,20 +69,6 @@ void EyeOfRaMenu::wifiSurveyAction() {
     );
 }
 
-void EyeOfRaMenu::cryptoLinkInfoAction() {
-    eye_of_ra::showTelemetryScreen(
-        "EYE OF RA // 3-CYD CRYPTO LINK",
-        {
-            {"SPEC:", "EyeRaFrame (0x5241) ch 6"},
-            {"MODE:", "PLAIN / WEAK_XOR / AES-GCM"},
-            {"HW  :", "ESP-NOW TX/RX + Sniffer"},
-            {"STAT:", "Ready for crypto_attack/"},
-        },
-        "3-CYD LAB MODULE HOOK",
-        "Tap screen or OK to return"
-    );
-}
-
 void EyeOfRaMenu::sdStatusAction() {
     if (!sdcardMounted) {
         eye_of_ra::showTelemetryScreen(
@@ -96,18 +84,15 @@ void EyeOfRaMenu::sdStatusAction() {
         return;
     }
 
-    const bool rootOk = folderExists(SD, eye_of_ra::kRootDir) || SD.mkdir(eye_of_ra::kRootDir);
-    const bool capOk = folderExists(SD, eye_of_ra::kCapturesDir) || SD.mkdir(eye_of_ra::kCapturesDir);
-    const bool repOk = folderExists(SD, eye_of_ra::kReportsDir) || SD.mkdir(eye_of_ra::kReportsDir);
-
+    const bool dirsOk = eye_of_ra::ensureCaptureDirs();
     eye_of_ra::showTelemetryScreen(
         "EYE OF RA // SD STORAGE",
         {
             {"SD  :", "Mounted (FAT32)"},
-            {"CAP :", capOk ? eye_of_ra::kCapturesDir : "mkdir failed"},
-            {"REP :", repOk ? eye_of_ra::kReportsDir : "mkdir failed"},
+            {"CAP :", dirsOk ? eye_of_ra::kCapturesDir : "mkdir failed"},
+            {"REP :", dirsOk ? eye_of_ra::kReportsDir : "mkdir failed"},
         },
-        (rootOk && capOk && repOk) ? "SD DIRECTORIES READY" : "SD CHECK FAILED",
+        dirsOk ? "SD DIRECTORIES READY" : "SD CHECK FAILED",
         "Tap screen or OK to return"
     );
 }

@@ -28,7 +28,7 @@ void BleMenu::optionsMenu() {
     options.push_back({"Media Cmds", [=]() { MediaCommands(hid_ble, true); }});
     options.push_back({"BLE Scan", ble_scan});
     options.push_back({"iBeacon", [=]() {
-                           ibeacon("Bruce", "e4c159a0-8c82-11e6-bdf4-0800200c9a66", 0x004C);
+                           ibeacon("EyeOfRa", "e4c159a0-8c82-11e6-bdf4-0800200c9a66", 0x004C);
                        }});
     options.push_back({"Bad BLE", [=]() { ducky_setup(hid_ble, true); }});
     options.push_back({"BLE Keyboard", [=]() { ducky_keyboard(hid_ble, true); }});
@@ -37,7 +37,9 @@ void BleMenu::optionsMenu() {
 
 #if !defined(LITE_VERSION)
     options.push_back({"BLE Suite", [=]() { BleSuiteMenu(); }});
+#if !defined(EYE_OF_RA_LEAN_MENU)
     options.push_back({"Ninebot", [=]() { BLENinebot(); }});
+#endif
     options.push_back({"Presenter mode", [=]() { PresenterMode(hid_ble, true); }});
 #else
     options.push_back({"BLE Sniffer", [=]() { BLE_SnifferMenu(); }});

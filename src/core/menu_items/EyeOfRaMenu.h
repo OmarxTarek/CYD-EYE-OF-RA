@@ -17,7 +17,6 @@ public:
 
 private:
     void wifiSurveyAction();
-    void cryptoLinkInfoAction();
     void sdStatusAction();
 };
 
