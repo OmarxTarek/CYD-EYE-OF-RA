@@ -7,6 +7,21 @@
 #include "rfid_js.h"
 #include "globals.h"
 #include "helpers_js.h"
+#if defined(EYE_OF_RA_LEAN_MENU)
+JSValue native_rfidRead(JSContext *, JSValue *, int, JSValue *) { return JS_UNDEFINED; }
+JSValue native_rfidReadUID(JSContext *, JSValue *, int, JSValue *) { return JS_UNDEFINED; }
+JSValue native_rfidWrite(JSContext *, JSValue *, int, JSValue *) { return JS_NewBool(false); }
+JSValue native_rfidSave(JSContext *, JSValue *, int, JSValue *) { return JS_NewBool(false); }
+JSValue native_rfidLoad(JSContext *, JSValue *, int, JSValue *) { return JS_UNDEFINED; }
+JSValue native_rfidClear(JSContext *, JSValue *, int, JSValue *) { return JS_UNDEFINED; }
+JSValue native_rfid_AddMifareKey(JSContext *, JSValue *, int, JSValue *) { return JS_NewBool(false); }
+JSValue native_srixRead(JSContext *, JSValue *, int, JSValue *) { return JS_UNDEFINED; }
+JSValue native_srixWrite(JSContext *, JSValue *, int, JSValue *) { return JS_NewBool(false); }
+JSValue native_srixSave(JSContext *, JSValue *, int, JSValue *) { return JS_NewBool(false); }
+JSValue native_srixLoad(JSContext *, JSValue *, int, JSValue *) { return JS_UNDEFINED; }
+JSValue native_srixClear(JSContext *, JSValue *, int, JSValue *) { return JS_UNDEFINED; }
+JSValue native_srixWriteBlock(JSContext *, JSValue *, int, JSValue *) { return JS_NewBool(false); }
+#else
 #include "modules/rfid/srix_tool.h"
 #include "modules/rfid/tag_o_matic.h"
 
@@ -515,5 +530,6 @@ JSValue native_srixWriteBlock(JSContext *ctx, JSValue *this_val, int argc, JSVal
 
     return obj;
 }
+#endif
 
 #endif

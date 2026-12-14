@@ -1,4 +1,5 @@
 #include "display.h"
+#include "modules/eye_of_ra/eye_of_ra.h"
 #include "hal/power/gauge.h"
 #include "core/wifi/webInterface.h" // for server
 #include "core/wifi/wg.h"           //for isConnectedWireguard to print wireguard lock
@@ -1302,7 +1303,7 @@ void drawStatusBar() {
         tft.print(timeStr);
     } else {
         setTftDisplay(BORDER_PAD_X, BORDER_PAD_X, bruceConfig.priColor, FP, bruceConfig.bgColor);
-        tft.print("BRUCE " + String(BRUCE_VERSION));
+        tft.print(String(eye_of_ra::kProjectName) + " " + String(eye_of_ra::kVersion));
     }
 
     int iconCount = 0;

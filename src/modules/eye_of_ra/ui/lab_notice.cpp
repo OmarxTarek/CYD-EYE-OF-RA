@@ -1,40 +1,204 @@
 #include "modules/eye_of_ra/ui/lab_notice.h"
 
 #include "core/display.h"
+#include "core/utils.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include <Arduino.h>
 #include <globals.h>
-#include <vector>
 
 namespace eye_of_ra {
 
+namespace {
+
+void drawLabGateButtons(int selectedIdx, int btnX, int btnW, int acceptY, int cancelY, int btnH) {
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t sec = bruceConfig.secColor;
+    const uint16_t bg = bruceConfig.bgColor;
+
+    // Accept button (index 0)
+    if (selectedIdx == 0) {
+        tft.fillRoundRect(btnX, acceptY, btnW, btnH, 3, pri);
+        tft.setTextColor(bg, pri);
+    } else {
+        tft.fillRoundRect(btnX, acceptY, btnW, btnH, 3, bg);
+        tft.drawRoundRect(btnX, acceptY, btnW, btnH, 3, sec);
+        tft.setTextColor(pri, bg);
+    }
+    tft.setTextSize(FP);
+    tft.drawCentreString(
+        selectedIdx == 0 ? "> I UNDERSTAND (LAB ONLY)" : "I UNDERSTAND (LAB ONLY)",
+        btnX + btnW / 2,
+        acceptY + (btnH - 8) / 2,
+        1
+    );
+
+    // Cancel button (index 1)
+    if (selectedIdx == 1) {
+        tft.fillRoundRect(btnX, cancelY, btnW, btnH, 3, pri);
+        tft.setTextColor(bg, pri);
+    } else {
+        tft.fillRoundRect(btnX, cancelY, btnW, btnH, 3, bg);
+        tft.drawRoundRect(btnX, cancelY, btnW, btnH, 3, sec);
+        tft.setTextColor(sec, bg);
+    }
+    tft.drawCentreString(
+        selectedIdx == 1 ? "> CANCEL" : "CANCEL",
+        btnX + btnW / 2,
+        cancelY + (btnH - 8) / 2,
+        1
+    );
+}
+
+} // namespace
+
 bool showAuthorizedLabNotice() {
-    displayInfo("Authorized Lab Use Only - Owned or permitted targets only", true);
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t bg = bruceConfig.bgColor;
 
-    bool accepted = false;
-    std::vector<Option> noticeOptions;
-    noticeOptions.emplace_back("I Understand (Lab Only)", [&accepted]() { accepted = true; });
-    noticeOptions.emplace_back("Cancel", [&accepted]() { accepted = false; });
+    drawMainBorder(true);
+#if defined(HAS_TOUCH)
+    TouchFooter();
+#endif
 
-    const int selected = loopOptions(noticeOptions, MENU_TYPE_SUBMENU, "Authorized Lab Use Only");
-    if (selected < 0) { return false; }
-    return accepted;
+    const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 6;
+    const int innerW = tftWidth - 2 * innerX;
+    const int bannerY = STATUS_BAR_HEIGHT + 6;
+
+    // Solid yellow warning header bar
+    tft.fillRect(innerX, bannerY, innerW, 20, pri);
+    tft.setTextSize(FP);
+    tft.setTextColor(bg, pri);
+    tft.drawCentreString("! AUTHORIZED LAB USE ONLY !", tftWidth / 2, bannerY + 6, 1);
+
+    // 3-line lab consent body
+    tft.setTextColor(kColorYellowSoft, bg);
+    tft.drawCentreString("Use Eye of Ra strictly against", tftWidth / 2, bannerY + 30, 1);
+    tft.drawCentreString("owned or explicitly permitted", tftWidth / 2, bannerY + 42, 1);
+    tft.drawCentreString("lab networks and test devices.", tftWidth / 2, bannerY + 54, 1);
+
+    const int btnX = innerX + 10;
+    const int btnW = innerW - 20;
+    const int btnH = 26;
+    const int acceptY = bannerY + 72;
+    const int cancelY = acceptY + btnH + 8;
+
+    int selected = 0;
+    drawLabGateButtons(selected, btnX, btnW, acceptY, cancelY, btnH);
+
+    // Clear stale input before waiting
+    delay(150);
+    touchPoint.pressed = false;
+    check(AnyKeyPress);
+
+    while (true) {
+        if (touchPoint.pressed) {
+            const int tx = touchPoint.x;
+            const int ty = touchPoint.y;
+            touchPoint.pressed = false;
+            if (tx >= btnX && tx <= btnX + btnW) {
+                if (ty >= acceptY && ty <= acceptY + btnH) {
+                    tft.setTextColor(pri, bg);
+                    return true;
+                }
+                if (ty >= cancelY && ty <= cancelY + btnH) {
+                    tft.setTextColor(pri, bg);
+                    return false;
+                }
+            }
+        }
+        if (check(NextPress) || check(PrevPress)) {
+            selected = 1 - selected;
+            drawLabGateButtons(selected, btnX, btnW, acceptY, cancelY, btnH);
+        }
+        if (check(SelPress)) {
+            tft.setTextColor(pri, bg);
+            return selected == 0;
+        }
+        if (check(EscPress)) {
+            tft.setTextColor(pri, bg);
+            return false;
+        }
+        delay(15);
+    }
+}
+
+void showTelemetryScreen(
+    const String &headerTitle,
+    const std::vector<std::pair<String, String>> &rows,
+    const String &badgeTitle,
+    const String &badgeSub
+) {
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t sec = bruceConfig.secColor;
+    const uint16_t bg = bruceConfig.bgColor;
+
+    drawMainBorder(true);
+#if defined(HAS_TOUCH)
+    TouchFooter();
+#endif
+
+    const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 6;
+    const int innerW = tftWidth - 2 * innerX;
+    const int headerY = STATUS_BAR_HEIGHT + 4;
+
+    // Header strip
+    tft.fillRect(innerX, headerY, innerW, 18, 0x18C0);
+    tft.setTextSize(FP);
+    tft.setTextColor(pri, 0x18C0);
+    tft.drawCentreString(headerTitle, tftWidth / 2, headerY + 5, 1);
+
+    // Key-value rows
+    int rowY = headerY + 28;
+    const int valX = innerX + 46;
+    const int maxValChars = (innerW - 50) / LW;
+    for (size_t i = 0; i < rows.size() && rowY < tftHeight - 54; ++i) {
+        tft.setTextColor(sec, bg);
+        tft.setCursor(innerX + 4, rowY);
+        tft.print(rows[i].first);
+
+        String val = rows[i].second;
+        if ((int)val.length() > maxValChars && maxValChars > 3) {
+            val = val.substring(0, maxValChars - 2) + "..";
+        }
+        tft.setTextColor(i % 2 == 0 ? kColorYellowSoft : pri, bg);
+        tft.setCursor(valX, rowY);
+        tft.print(val);
+        rowY += 18;
+    }
+
+    // Framed bottom status badge
+    const int badgeH = 34;
+    const int badgeY = tftHeight - badgeH - BORDER_OFFSET_FROM_SCREEN_EDGE - 4;
+    tft.drawRoundRect(innerX + 4, badgeY, innerW - 8, badgeH, 3, pri);
+    tft.setTextColor(pri, bg);
+    tft.drawCentreString(badgeTitle, tftWidth / 2, badgeY + 7, 1);
+    tft.setTextColor(sec, bg);
+    tft.drawCentreString(badgeSub, tftWidth / 2, badgeY + 20, 1);
+
+    // Wait for OK / Esc / screen tap
+    delay(150);
+    touchPoint.pressed = false;
+    check(AnyKeyPress);
+    while (true) {
+        if (touchPoint.pressed) {
+            touchPoint.pressed = false;
+            break;
+        }
+        if (check(AnyKeyPress)) { break; }
+        delay(15);
+    }
+    tft.setTextColor(pri, bg);
 }
 
 void showEyeOfRaAbout() {
-    String aboutText;
-    aboutText.reserve(128);
-    aboutText += kProjectName;
-    aboutText += " v";
-    aboutText += kVersion;
-    aboutText += " | Board: ";
-    aboutText += kBoardTarget;
-    aboutText += " | SD: ";
-    aboutText += sdcardMounted ? "Mounted" : "Not Mounted";
-    aboutText += " | WiFi: ";
-    aboutText += wifiConnected ? "Connected" : "Offline";
-
-    displayInfo(aboutText, true);
+    const uint32_t heapKb = ESP.getFreeHeap() / 1024;
+    std::vector<std::pair<String, String>> rows = {
+        {"PROJ:", String(kProjectName) + " v" + kVersion},
+        {"BRD :", kBoardTarget},
+        {"SD  :", sdcardMounted ? "Mounted (/EyeOfRa)" : "Not Mounted"},
+        {"HEAP:", String(heapKb) + " KB free"},
+    };
+    showTelemetryScreen("EYE OF RA // SYSTEM INFO", rows, "READY FOR 3-CYD LAB", "Tap screen or OK to return");
 }
 
 } // namespace eye_of_ra

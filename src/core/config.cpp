@@ -69,6 +69,7 @@ JsonDocument BruceConfig::toJson() const {
     setting["devMode"] = devMode;
     setting["colorInverted"] = colorInverted;
     setting["mainMenuStyle"] = mainMenuStyle;
+    setting["eyeOfRaUiVersion"] = eyeOfRaUiVersion;
 
     setting["badUSBBLEKeyboardLayout"] = badUSBBLEKeyboardLayout;
     setting["badUSBBLEKeyDelay"] = badUSBBLEKeyDelay;
@@ -437,6 +438,20 @@ void BruceConfig::fromFile(bool checkFS) {
         log_e("Fail to load qrCodes");
     }
 
+    // One-time migration from legacy Bruce config to Eye of Ra Black + Yellow + Grid Home
+    const int loadedUiVersion =
+        setting["eyeOfRaUiVersion"].isNull() ? 0 : setting["eyeOfRaUiVersion"].as<int>();
+    if (loadedUiVersion < 1) {
+        priColor = DEFAULT_PRICOLOR;
+        secColor = DEFAULT_SECCOLOR;
+        bgColor = 0x0000;
+        mainMenuStyle = MAIN_MENU_GRID;
+        eyeOfRaUiVersion = 1;
+        count++;
+    } else {
+        eyeOfRaUiVersion = loadedUiVersion;
+    }
+
     validateConfig();
     if (count > 0) saveFile();
 
@@ -801,7 +816,7 @@ void BruceConfig::setMainMenuStyle(int value) {
 
 void BruceConfig::validateMainMenuStyle() {
     if (mainMenuStyle < MAIN_MENU_CAROUSEL || mainMenuStyle > MAIN_MENU_GRID)
-        mainMenuStyle = MAIN_MENU_CAROUSEL;
+        mainMenuStyle = MAIN_MENU_GRID;
 }
 
 void BruceConfig::setBadUSBBLEKeyboardLayout(int value) {
