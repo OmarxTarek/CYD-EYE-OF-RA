@@ -191,13 +191,14 @@ void showTelemetryScreen(
 }
 
 void showEyeOfRaAbout() {
+    const uint32_t heapKb = ESP.getFreeHeap() / 1024;
     std::vector<std::pair<String, String>> rows = {
         {"PROJ:", String(kProjectName) + " v" + kVersion},
         {"BRD :", kBoardTarget},
         {"SD  :", sdcardMounted ? "Mounted (/EyeOfRa)" : "Not Mounted"},
-        {"WIFI:", wifiConnected ? "Connected" : "Offline"},
+        {"HEAP:", String(heapKb) + " KB free"},
     };
-    showTelemetryScreen("EYE OF RA // SYSTEM INFO", rows, "READY FOR LAB AUDIT", "Tap screen or OK to return");
+    showTelemetryScreen("EYE OF RA // SYSTEM INFO", rows, "READY FOR 3-CYD LAB", "Tap screen or OK to return");
 }
 
 } // namespace eye_of_ra

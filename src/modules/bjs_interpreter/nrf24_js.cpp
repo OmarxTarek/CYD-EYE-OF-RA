@@ -1,7 +1,7 @@
 #if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER)
 #include "nrf24_js.h"
 #include "helpers_js.h"
-#if defined(EYE_OF_RA_CYD_SLIM)
+#if defined(EYE_OF_RA_LEAN_MENU)
 JSValue native_nrf24Begin(JSContext *, JSValue *, int, JSValue *) { return JS_NewBool(false); }
 JSValue native_nrf24Send(JSContext *, JSValue *, int, JSValue *) { return JS_NewBool(false); }
 JSValue native_nrf24Receive(JSContext *, JSValue *, int, JSValue *) { return JS_UNDEFINED; }

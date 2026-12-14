@@ -7,7 +7,7 @@
 #include "rfid_js.h"
 #include "globals.h"
 #include "helpers_js.h"
-#if defined(EYE_OF_RA_CYD_SLIM)
+#if defined(EYE_OF_RA_LEAN_MENU)
 JSValue native_rfidRead(JSContext *, JSValue *, int, JSValue *) { return JS_UNDEFINED; }
 JSValue native_rfidReadUID(JSContext *, JSValue *, int, JSValue *) { return JS_UNDEFINED; }
 JSValue native_rfidWrite(JSContext *, JSValue *, int, JSValue *) { return JS_NewBool(false); }

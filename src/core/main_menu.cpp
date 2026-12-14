@@ -12,7 +12,7 @@ MainMenu::MainMenu() {
         &fileMenu,
         &othersMenu,
         &configMenu,
-#if !defined(EYE_OF_RA_CYD_SLIM)
+#if !defined(EYE_OF_RA_LEAN_MENU)
         &rfMenu,
         &nrf24Menu,
 #if !defined(LITE_VERSION)

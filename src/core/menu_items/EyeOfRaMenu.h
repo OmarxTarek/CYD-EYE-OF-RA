@@ -17,8 +17,8 @@ public:
 
 private:
     void wifiSurveyAction();
-    void companionOffloadMenu();
-    void sdExportSelfTestAction();
+    void cryptoLinkInfoAction();
+    void sdStatusAction();
 };
 
 #endif

@@ -20,7 +20,7 @@
 #include "core/utils.h"
 #include "core/wifi/wifi_common.h"
 #include "fastpair_crypto.h"
-#if !defined(EYE_OF_RA_CYD_SLIM)
+#if !defined(EYE_OF_RA_LEAN_MENU)
 #include "modules/NRF24/nrf_jammer_api.h"
 #endif
 #include <SD.h>
@@ -2477,7 +2477,7 @@ bool MultiConnectionAttack::advertisingSpam(std::vector<NimBLEAddress> targets) 
 }
 
 bool MultiConnectionAttack::nrf24JamAttack(int jamMode) {
-#if defined(EYE_OF_RA_CYD_SLIM)
+#if defined(EYE_OF_RA_LEAN_MENU)
     (void)jamMode;
     showAttackResult(false, "NRF24 module not available");
     return false;
@@ -2528,7 +2528,7 @@ bool MultiConnectionAttack::nrf24JamAttack(int jamMode) {
 }
 
 bool MultiConnectionAttack::jamAndConnect(NimBLEAddress target) {
-#if defined(EYE_OF_RA_CYD_SLIM)
+#if defined(EYE_OF_RA_LEAN_MENU)
     (void)target;
     showAttackResult(false, "NRF24 module not available");
     return false;

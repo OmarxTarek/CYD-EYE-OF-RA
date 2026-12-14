@@ -8,7 +8,7 @@
 #include "led_commands.h"
 #include "power_commands.h"
 #include "rf_commands.h"
-#if !defined(EYE_OF_RA_CYD_SLIM)
+#if !defined(EYE_OF_RA_LEAN_MENU)
 #include "rfid_commands.h"
 #endif
 #include "screen_commands.h"
@@ -17,7 +17,7 @@
 #include "storage_commands.h"
 #include "util_commands.h"
 #include "wifi_commands.h"
-#if !defined(EYE_OF_RA_CYD_SLIM)
+#if !defined(EYE_OF_RA_LEAN_MENU)
 #include "wire_commands.h"
 #endif
 #include <globals.h>
@@ -45,7 +45,7 @@ void SerialCli::setup() {
     createIrCommands(&_cli);
     createPowerCommands(&_cli);
     createRfCommands(&_cli);
-#if !defined(EYE_OF_RA_CYD_SLIM)
+#if !defined(EYE_OF_RA_LEAN_MENU)
     createRfidCommands(&_cli);
 #endif
     createSettingsCommands(&_cli);
@@ -53,7 +53,7 @@ void SerialCli::setup() {
     createUtilCommands(&_cli);
     createWifiCommands(&_cli);
 
-#if !defined(LITE_VERSION) && !defined(EYE_OF_RA_CYD_SLIM)
+#if !defined(LITE_VERSION) && !defined(EYE_OF_RA_LEAN_MENU)
     createWireCommands(&_cli);
 #endif
 

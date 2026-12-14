@@ -9,7 +9,7 @@
 #include "menu_items/FileMenu.h"
 #include "menu_items/OthersMenu.h"
 #include "menu_items/WifiMenu.h"
-#if !defined(EYE_OF_RA_CYD_SLIM)
+#if !defined(EYE_OF_RA_LEAN_MENU)
 #include "menu_items/ClockMenu.h"
 #include "menu_items/ConnectMenu.h"
 #include "menu_items/EthernetMenu.h"
@@ -31,7 +31,7 @@ public:
     ConfigMenu configMenu;
     OthersMenu othersMenu;
     WifiMenu wifiMenu;
-#if !defined(EYE_OF_RA_CYD_SLIM)
+#if !defined(EYE_OF_RA_LEAN_MENU)
     ClockMenu clockMenu;
     ConnectMenu connectMenu;
     FMMenu fmMenu;

@@ -17,7 +17,7 @@
 #include "modules/gps/wardriving.h"
 #include "modules/pwnagotchi/pwnagotchi.h"
 #include "modules/rf/rf_send.h"
-#if !defined(EYE_OF_RA_CYD_SLIM)
+#if !defined(EYE_OF_RA_LEAN_MENU)
 #include "modules/rfid/PN532KillerTools.h"
 #include "modules/rfid/pn532ble.h"
 #endif
@@ -31,7 +31,7 @@ StartupApp::StartupApp() {
     _startupApps["Brucegotchi"] = []() { brucegotchi_start(); };
     _startupApps["Sniffer"] = []() { sniffer_setup(); };
     _startupApps["GPS Tracker"] = []() { GPSTracker(); };
-#if !defined(EYE_OF_RA_CYD_SLIM)
+#if !defined(EYE_OF_RA_LEAN_MENU)
     _startupApps["PN532 BLE"] = []() { Pn532ble(); };
     _startupApps["PN532 UART"] = []() { PN532KillerTools(); };
 #endif
