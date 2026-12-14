@@ -70,10 +70,8 @@ DecryptStatus decryptEyeRaPacket(
     bool &outTagValid
 );
 
-// Interactive CYD UI screens for all 3 board roles (same firmware runs on CYD #1, #2, and #3):
+// Interactive CYD UI screens for the 3-CYD Crypto Link hub:
 void runCryptoLinkMenu();
-void runCyd1SenderTx();
-void runCyd2ReceiverRx();
 void runCyd3PassiveSniffer();
 
 } // namespace eye_of_ra

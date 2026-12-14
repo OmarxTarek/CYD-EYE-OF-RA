@@ -79,19 +79,28 @@ void displayScrollingText(const String &text, Opt_Coord &coord, bool highlight) 
 ***************************************************************************************/
 void TouchFooter(uint16_t color) {
 #if defined(HAS_TOUCH)
-    tft.drawRoundRect(
-        BORDER_OFFSET_FROM_SCREEN_EDGE,
-        tftHeight + BORDER_OFFSET_FROM_SCREEN_EDGE - 3,
-        tftWidth - 2 * BORDER_OFFSET_FROM_SCREEN_EDGE,
-        TOUCH_FOOTER_HEIGHT - BORDER_OFFSET_FROM_SCREEN_EDGE + 3,
-        FP + 4,
-        color
-    );
-    tft.setTextColor(color);
+    const int fx = BORDER_OFFSET_FROM_SCREEN_EDGE;
+    const int fy = tftHeight + BORDER_OFFSET_FROM_SCREEN_EDGE - 3;
+    const int fw = tftWidth - 2 * BORDER_OFFSET_FROM_SCREEN_EDGE;
+    const int fh = TOUCH_FOOTER_HEIGHT - BORDER_OFFSET_FROM_SCREEN_EDGE + 3;
+    const int q = tftWidth / 4;
+    const int textY = fy + (fh - LH * FM) / 2 + 1;
+
+    // Clear footer band cleanly before drawing the 4-button bar: ESC | PREV | SEL | NEXT
+    tft.fillRect(0, tftHeight, tftWidth, TOUCH_FOOTER_HEIGHT, bruceConfig.bgColor);
+    tft.drawRoundRect(fx, fy, fw, fh, FP + 4, color);
+
+    // Vertical dividers separating the 4 equal touch zones
+    for (int i = 1; i < 4; ++i) {
+        tft.drawFastVLine(i * q, fy + 2, fh - 4, color);
+    }
+
+    tft.setTextColor(color, bruceConfig.bgColor);
     tft.setTextSize(FM);
-    tft.drawCentreString("PREV", tftWidth / 6, tftHeight + BORDER_OFFSET_FROM_SCREEN_EDGE - 1, 1);
-    tft.drawCentreString("SEL", tftWidth / 2, tftHeight + BORDER_OFFSET_FROM_SCREEN_EDGE - 1, 1);
-    tft.drawCentreString("NEXT", 5 * tftWidth / 6, tftHeight + BORDER_OFFSET_FROM_SCREEN_EDGE - 1, 1);
+    tft.drawCentreString("ESC", q / 2, textY, 1);
+    tft.drawCentreString("PREV", q + q / 2, textY, 1);
+    tft.drawCentreString("SEL", 2 * q + q / 2, textY, 1);
+    tft.drawCentreString("NEXT", 3 * q + q / 2, textY, 1);
 #endif
 }
 /***************************************************************************************
@@ -1392,7 +1401,12 @@ void drawStatusBar() {
         tft.print(timeStr);
     } else {
         setTftDisplay(BORDER_PAD_X, BORDER_PAD_X, bruceConfig.priColor, FP, bruceConfig.bgColor);
-        tft.print(String(eye_of_ra::kProjectName) + " " + String(eye_of_ra::kVersion));
+        tft.fillRect(BORDER_PAD_X, BORDER_PAD_X, LW * FP * 16, LH * FP, bruceConfig.bgColor);
+        if (!bruceConfig.boardTag.isEmpty()) {
+            tft.print(bruceConfig.boardTag);
+        } else {
+            tft.print(String(eye_of_ra::kProjectName) + " " + String(eye_of_ra::kVersion));
+        }
     }
 
     int iconCount = 0;

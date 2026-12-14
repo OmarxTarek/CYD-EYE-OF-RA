@@ -1323,8 +1323,8 @@ void sniffer_setup() {
             redraw = true;
         }
 
-#if defined(HAS_KEYBOARD) || defined(T_EMBED)
-        // T-Embed has a different btn for Escape, different from StickCs that uses Previous btn
+#if defined(HAS_KEYBOARD) || defined(T_EMBED) || defined(HAS_TOUCH)
+        // Dedicated Escape / touch footer ESC button
         if (check(EscPress)) {
             returnToMenu = true;
             _pcap_file.close();

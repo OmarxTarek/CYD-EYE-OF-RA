@@ -240,17 +240,26 @@ void showDeviceInfo() {
 ** Touchscreen Mapping, include this function after reading the touchPoint
 **********************************************************************/
 void touchHeatMap(struct BruceTouchPoint t) {
+    // The footer band always maps to 4 equal buttons: | ESC | PREV | SEL | NEXT |
+    // matching TouchFooter() regardless of whether touchZoneOutsideFooterEnabled is off.
+    if (t.y > tftHeight) {
+        const int q = tftWidth / 4;
+        if (t.x < q) EscPress = true;
+        else if (t.x < q * 2) PrevPress = true;
+        else if (t.x < q * 3) SelPress = true;
+        else NextPress = true;
+        return;
+    }
+
+    // Everything above the footer is opt-out via touchZoneOutsideFooterEnabled, so a screen that wants to
+    // hit-test raw taps itself (see loopOptions()) can turn zone-reading off without losing the footer.
+    if (!touchZoneOutsideFooterEnabled) return;
+
     int third_x = tftWidth / 3;
     int third_y = tftHeight / 3;
 
-    // The footer band always reads as PREV/SEL/NEXT (the labels TouchFooter() draws there).
-    // Everything above it is opt-out via touchZoneOutsideFooterEnabled, so a screen that wants to
-    // hit-test raw taps itself (see loopOptions()) can turn zone-reading off without losing the footer.
-    if (t.y <= tftHeight && !touchZoneOutsideFooterEnabled) return;
-
     if (t.x > third_x * 0 && t.x < third_x * 1) PrevPress = true;
-    if (t.x > third_x * 1 && t.x < third_x * 2 && ((t.y > third_y && t.y < third_y * 2) || t.y > tftHeight))
-        SelPress = true;
+    if (t.x > third_x * 1 && t.x < third_x * 2 && (t.y > third_y && t.y < third_y * 2)) SelPress = true;
     if (t.x > third_x * 2 && t.x < third_x * 3 && t.y > third_y) NextPress = true;
     if (t.x > third_x * 2 && t.x < third_x * 3 && t.y < third_y) EscPress = true;
     if (t.x > third_x * 1 && t.x < third_x * 2 && t.y < third_y) UpPress = true;

@@ -11,6 +11,7 @@
 #include "current_year.h"
 #include "esp32-hal-psram.h"
 #include "esp_heap_caps.h"
+#include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_wifi.h"
 #include <functional>
@@ -292,6 +293,17 @@ void boot_screen() {
     const int16_t logoX = (screenW - logoW) / 2;
     const int16_t logoY = (screenH >= logoH + 36) ? 4 : 2;
 
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t sec = bruceConfig.secColor;
+    const uint16_t bg = bruceConfig.bgColor;
+    auto scale565 = [](uint16_t c, uint8_t num, uint8_t den) -> uint16_t {
+        uint16_t r = (((c >> 11) & 0x1F) * num) / den;
+        uint16_t g = (((c >> 5) & 0x3F) * num) / den;
+        uint16_t b = ((c & 0x1F) * num) / den;
+        return (uint16_t)((r << 11) | (g << 5) | b);
+    };
+    const uint16_t logoPalette[4] = {bg, scale565(pri, 3, 10), scale565(pri, 6, 10), pri};
+
     uint32_t bitIdx = 0;
     for (int16_t r = 0; r < eye_of_ra::kEyeLogoRows; ++r) {
         const int16_t py = logoY + r * cellH;
@@ -300,26 +312,27 @@ void boot_screen() {
             const uint8_t shade = (packed >> ((bitIdx & 0x03) << 1)) & 0x03;
             ++bitIdx;
             if (shade != 0) {
-                tft.fillRect(logoX + c * cellW, py, cellW, cellH, eye_of_ra::kEyeLogoShades[shade]);
+                tft.fillRect(logoX + c * cellW, py, cellW, cellH, logoPalette[shade]);
             }
         }
     }
 
-    // Compact "EYE OF RA" title + version underneath the full-size logo
+    // Compact "EYE OF RA" title + per-CYD board tag/version underneath the full-size logo
     const int16_t titleY = logoY + logoH + 4;
-    tft.setTextColor(eye_of_ra::kColorYellow, eye_of_ra::kColorBg);
+    tft.setTextColor(pri, bg);
     tft.setTextSize(FM);
     tft.drawCentreString("E Y E   O F   R A", screenW / 2, titleY, 1);
 
     const int16_t subY = titleY + 18;
     if (subY + 8 <= screenH) {
         tft.setTextSize(FP);
-        tft.setTextColor(eye_of_ra::kColorYellowSec, eye_of_ra::kColorBg);
-        tft.drawCentreString(
-            String("v") + eye_of_ra::kVersion + " // AUTHORIZED LAB USE ONLY", screenW / 2, subY, 1
-        );
+        tft.setTextColor(sec, bg);
+        const String bootSub = bruceConfig.boardTag.isEmpty()
+                                   ? (String("v") + eye_of_ra::kVersion + " // AUTHORIZED LAB USE ONLY")
+                                   : (bruceConfig.boardTag + " // AUTHORIZED LAB USE ONLY");
+        tft.drawCentreString(bootSub, screenW / 2, subY, 1);
     }
-    tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+    tft.setTextColor(pri, bg);
 }
 
 /*********************************************************************
@@ -470,6 +483,28 @@ void setup() {
         SAFE_STACK_BUFFER_SIZE / 4
     ); // Must be invoked before Serial.begin(). Default is 256 chars
     Serial.begin(115200);
+
+    // Name the cause of the previous reset before anything else runs, so a silent
+    // reboot reports itself on the next boot instead of leaving us guessing.
+    {
+        const esp_reset_reason_t rr = esp_reset_reason();
+        const char *rrName = "UNKNOWN";
+        switch (rr) {
+            case ESP_RST_POWERON: rrName = "POWERON (normal)"; break;
+            case ESP_RST_EXT: rrName = "EXT_PIN"; break;
+            case ESP_RST_SW: rrName = "SW_RESTART"; break;
+            case ESP_RST_PANIC: rrName = "PANIC (exception/abort)"; break;
+            case ESP_RST_INT_WDT: rrName = "INT_WDT"; break;
+            case ESP_RST_TASK_WDT: rrName = "TASK_WDT (task blocked)"; break;
+            case ESP_RST_WDT: rrName = "OTHER_WDT"; break;
+            case ESP_RST_DEEPSLEEP: rrName = "DEEPSLEEP"; break;
+            case ESP_RST_BROWNOUT: rrName = "BROWNOUT (power dip)"; break;
+            case ESP_RST_SDIO: rrName = "SDIO"; break;
+            default: break;
+        }
+        Serial.printf("\n[BOOT] reset_reason=%d (%s)\n", (int)rr, rrName);
+        Serial.flush();
+    }
 
     log_d("Total heap: %d", ESP.getHeapSize());
     log_d("Free heap: %d", ESP.getFreeHeap());

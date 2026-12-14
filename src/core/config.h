@@ -101,6 +101,7 @@ public:
     int colorInverted = DEFAULT_COLOR_INVERTED;
     int mainMenuStyle = MAIN_MENU_GRID;
     int eyeOfRaUiVersion = 2;
+    String boardTag = "";
     int badUSBBLEKeyboardLayout = 0;
     uint16_t badUSBBLEKeyDelay = 10;
     bool badUSBBLEShowOutput = true;
@@ -208,6 +209,7 @@ public:
     void validateColorInverted();
     void setMainMenuStyle(int value);
     void validateMainMenuStyle();
+    void setBoardTag(const String &value);
     void setBadUSBBLEKeyboardLayout(int value);
     void validateBadUSBBLEKeyboardLayout();
     void setBadUSBBLEKeyDelay(uint16_t value);

@@ -7,6 +7,7 @@
 #include "core/display.h"
 #include "core/main_menu.h"
 #include "core/mykeyboard.h"
+#include "core/radio_mem.h"
 #include "core/sd_functions.h"
 #include "core/utils.h"
 #include "core/wifi/webInterface.h"
@@ -137,11 +138,13 @@ void resetGlobalState() {
     tft.fillScreen(bruceConfig.bgColor);
 }
 
-void send_raw_frame(const uint8_t *frame_buffer, int size) {
+esp_err_t send_raw_frame(const uint8_t *frame_buffer, int size) {
+    esp_err_t err = ESP_OK;
     for (int i = 0; i < 3; i++) {
-        wifiRawTx(WIFI_IF_AP, frame_buffer, size);
+        err = wifiRawTx(WIFI_IF_AP, frame_buffer, size);
         vTaskDelay(pdMS_TO_TICKS(1));
     }
+    return err;
 }
 
 void wsl_bypasser_send_raw_frame(const wifi_ap_record_t *ap_record, uint8_t chan, const uint8_t target[6]) {
@@ -198,9 +201,18 @@ void wifi_atk_info(const String &tssid, const String &mac, uint8_t channel) {
 bool wifi_atk_setWifi() {
     checkHeap("Wifi atk start");
 
-    if (WiFi.getMode() != WIFI_MODE_NULL) { return true; }
+    // An attack transmits on WIFI_IF_AP, so the AP interface must really be running.
+    // Returning early for any non-null mode left the AP down and every
+    // esp_wifi_80211_tx() call failing without the caller ever noticing.
+    const wifi_mode_t modeNow = WiFi.getMode();
+    if (modeNow != WIFI_MODE_AP && modeNow != WIFI_MODE_APSTA) { wifi_complete_cleanup(); }
 
-    wifi_complete_cleanup();
+    // radio_mem.h: an exhausted contiguous DMA block leaves the driver half-initialized
+    // and the next operation aborts, which reboots the board with nothing on screen.
+    if (!radioHasMemForWifi()) {
+        displayError("Low RAM for Wi-Fi - reboot and retry", true);
+        return false;
+    }
 
     if (WiFi.getMode() != WIFI_MODE_APSTA) {
         if (!WiFi.mode(WIFI_MODE_APSTA)) {
@@ -362,6 +374,7 @@ ScanNets:
     uint32_t rescan_counter = millis();
     uint16_t count = 0;
     uint8_t channel = 0;
+    esp_err_t lastTxErr = ESP_OK;
     drawMainBorderWithTitle("Deauth Flood");
     while (true) {
         for (const auto &record : ap_records) {
@@ -370,7 +383,7 @@ ScanNets:
             tft.setCursor(10, tftHeight - 45);
             tft.println("Channel " + String(record.primary) + "    ");
             for (int i = 0; i < 100; i++) {
-                send_raw_frame(deauth_frame, sizeof(deauth_frame_default));
+                lastTxErr = send_raw_frame(deauth_frame, sizeof(deauth_frame_default));
                 count += 3;
                 if (EscPress) break;
             }
@@ -384,6 +397,10 @@ ScanNets:
             tft.println("Frames: " + String(count / 2) + "/s   ");
             tft.setCursor(10, tftHeight - 45);
             tft.println("Channel " + String(channel) + "    ");
+            if (lastTxErr != ESP_OK) {
+                tft.setCursor(10, tftHeight - 65);
+                tft.println("TX: " + String(esp_err_to_name(lastTxErr)) + "    ");
+            }
             count = 0;
             lastTime = millis();
         }

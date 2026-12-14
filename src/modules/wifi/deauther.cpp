@@ -3,6 +3,7 @@
 #include "core/display.h"
 #include "core/mykeyboard.h"
 #include "core/net_utils.h"
+#include "core/radio_mem.h"
 #include "core/utils.h"
 #include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
@@ -277,6 +278,12 @@ void buildOptimizedDeauthFrame(
 }
 
 bool initializeDeauthMode(int channel, WiFiState &savedState) {
+    // Same guard as wifi_atk_setWifi(): a half-initialized driver aborts on the next call.
+    if (!radioHasMemForWifi()) {
+        displayError("Low RAM for Wi-Fi - reboot and retry", true);
+        return false;
+    }
+
     String currentSsid = WiFi.SSID();
     savedState = saveWiFiState();
 
