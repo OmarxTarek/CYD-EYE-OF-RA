@@ -1,0 +1,682 @@
+#include "modules/eye_of_ra/ui/sniffer_view.h"
+
+#include "core/display.h"
+#include "core/mykeyboard.h"
+#include "core/radio_mem.h"
+#include "core/sd_functions.h"
+#include "core/utils.h"
+#include "core/wifi/webInterface.h"
+#include "core/wifi/wifi_common.h"
+#include "modules/ble/ble_common.h"
+#include "modules/eye_of_ra/crypto_attack/eye_ra_crypto.h"
+#include "modules/eye_of_ra/crypto_attack/eye_ra_protocol.h"
+#include "modules/eye_of_ra/export/sniffer_logger.h"
+#include "modules/eye_of_ra/eye_of_ra.h"
+#include <Arduino.h>
+#include <WiFi.h>
+#include <esp_wifi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <globals.h>
+#include <memory>
+#include <nvs_flash.h>
+#include <string.h>
+
+namespace eye_of_ra {
+
+namespace {
+
+constexpr uint16_t kColGreenOk = 0x07E0;
+constexpr uint16_t kColAmberLock = 0xFD20;
+constexpr uint16_t kColRedAlert = 0xF800;
+constexpr uint16_t kColHeaderBg = 0x18C0;
+constexpr size_t kSniffQueueSlots = 10;
+
+QueueHandle_t gSniffQueue = nullptr;
+volatile uint32_t gSniffCapturedTotal = 0;
+volatile uint32_t gSniffIgnoredTotal = 0;
+uint8_t gSniffChannel = kEyeRaDefaultChannel;
+
+uint8_t nextLabChan(uint8_t ch) {
+    if (ch == 6) return 1;
+    if (ch == 1) return 11;
+    return 6;
+}
+
+bool isKeyboardAccepted(const String &s) {
+    if (s.isEmpty()) return false;
+    if (s.length() == 1 && static_cast<uint8_t>(s[0]) < 0x20u) return false;
+    return true;
+}
+
+// Wi-Fi driver task promiscuous callback: strictly filters 802.11 Vendor Action (0xD0 / 0x7F / 18:FE:34)
+// carrying EYE_RA_MAGIC (0x5241) v1. Zero stack-heavy buffers, zero TFT or SD calls.
+void promiscuousRxCallback(void *buf, wifi_promiscuous_pkt_type_t type) {
+    if (type != WIFI_PKT_MGMT || buf == nullptr || gSniffQueue == nullptr) { return; }
+
+    const wifi_promiscuous_pkt_t *pkt = static_cast<const wifi_promiscuous_pkt_t *>(buf);
+    const uint8_t *p = pkt->payload;
+    const int sigLen = pkt->rx_ctrl.sig_len;
+    if (sigLen <= 4) {
+        gSniffIgnoredTotal = gSniffIgnoredTotal + 1;
+        return;
+    }
+    const int mpduLen = sigLen - 4; // Strip 4-byte 802.11 FCS
+
+    // Minimum 802.11 mgmt header (24) + Vendor Action category/OUI (4) + EyeRaFrame min (39) = 67 B
+    if (mpduLen < 67 || (p[0] & 0xFCu) != kWifiMgmtActionFrameCtrl) {
+        gSniffIgnoredTotal = gSniffIgnoredTotal + 1;
+        return;
+    }
+
+    const int macHdrLen = ((p[1] & 0x80u) != 0) ? 28 : 24;
+    if (mpduLen < macHdrLen + 4 + static_cast<int>(kEyeRaMinWireLen)) {
+        gSniffIgnoredTotal = gSniffIgnoredTotal + 1;
+        return;
+    }
+
+    // Must match Vendor-Specific Action (0x7F) + Espressif OUI (18:FE:34)
+    if (p[macHdrLen] != kWifiVendorActionCategory ||
+        p[macHdrLen + 1] != kEspressifOui[0] ||
+        p[macHdrLen + 2] != kEspressifOui[1] ||
+        p[macHdrLen + 3] != kEspressifOui[2]) {
+        gSniffIgnoredTotal = gSniffIgnoredTotal + 1;
+        return;
+    }
+
+    const int scanLimit = mpduLen - static_cast<int>(kEyeRaMinWireLen);
+    for (int off = macHdrLen + 4; off <= scanLimit; ++off) {
+        if (p[off] == 0x41u && p[off + 1] == 0x52u && p[off + 2] == kEyeRaVersion) {
+            const uint8_t suiteId = p[off + 3];
+            const uint16_t ctLen =
+                static_cast<uint16_t>(p[off + 20]) | (static_cast<uint16_t>(p[off + 21]) << 8);
+            const int frameLen = static_cast<int>(kEyeRaOverheadLen) + static_cast<int>(ctLen);
+            if (suiteId <= 2 && ctLen >= 1 && ctLen <= kEyeRaMaxCiphertextLen &&
+                (off + frameLen) <= mpduLen) {
+                // Static single-writer scratch buffer keeps Wi-Fi driver task stack usage near zero
+                static EyeRaQueuedPacket s_pkt;
+                s_pkt.timestamp_ms = millis();
+                s_pkt.rssi = static_cast<int8_t>(pkt->rx_ctrl.rssi);
+                s_pkt.channel = gSniffChannel;
+                memcpy(s_pkt.sender_mac, &p[10], 6); // 802.11 Addr2 = Transmitter MAC
+                s_pkt.wire_len = static_cast<uint16_t>(frameLen);
+                memcpy(s_pkt.wire_bytes, &p[off], static_cast<size_t>(frameLen));
+
+                gSniffCapturedTotal = gSniffCapturedTotal + 1;
+
+                if (xPortInIsrContext()) {
+                    BaseType_t woken = pdFALSE;
+                    if (xQueueSendFromISR(gSniffQueue, &s_pkt, &woken) == pdTRUE && woken) {
+                        portYIELD_FROM_ISR();
+                    }
+                } else {
+                    if (xQueueSend(gSniffQueue, &s_pkt, 0) != pdTRUE) {
+                        static EyeRaQueuedPacket s_drop;
+                        (void)xQueueReceive(gSniffQueue, &s_drop, 0);
+                        (void)xQueueSend(gSniffQueue, &s_pkt, 0);
+                    }
+                }
+                return;
+            }
+        }
+    }
+
+    gSniffIgnoredTotal = gSniffIgnoredTotal + 1;
+}
+
+void stopPromiscuousRadio() {
+    (void)esp_wifi_set_promiscuous(false);
+    (void)esp_wifi_set_promiscuous_rx_cb(nullptr);
+    (void)esp_wifi_stop();
+    if (gSniffQueue != nullptr) {
+        vQueueDelete(gSniffQueue);
+        gSniffQueue = nullptr;
+    }
+    if (!wifiConnected) { wifiDisconnect(); }
+}
+
+bool startPromiscuousRadio(uint8_t channel) {
+    // 1. Cleanly shut down WebUI/AsyncWebServer/AP first so netif teardown cannot panic lwIP
+    cleanlyStopWebUiForWiFiFeature();
+
+    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
+        stopBLEStack();
+        vTaskDelay(pdMS_TO_TICKS(80));
+    }
+    if (!radioHasMemForWifi()) { return false; }
+
+    gSniffChannel = (channel >= 1 && channel <= 13) ? channel : kEyeRaDefaultChannel;
+    gSniffCapturedTotal = 0;
+    gSniffIgnoredTotal = 0;
+
+    if (gSniffQueue != nullptr) {
+        vQueueDelete(gSniffQueue);
+        gSniffQueue = nullptr;
+    }
+    gSniffQueue = xQueueCreate(kSniffQueueSlots, sizeof(EyeRaQueuedPacket));
+    if (gSniffQueue == nullptr) { return false; }
+
+    // 2. Proven ESP-IDF 5.5 safe Wi-Fi driver bring-up (mirrors src/modules/wifi/sniffer.cpp)
+    ensureWifiPlatform();
+    (void)nvs_flash_init();
+    (void)esp_wifi_set_promiscuous(false);
+    (void)esp_wifi_set_promiscuous_rx_cb(nullptr);
+    (void)esp_wifi_stop();
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    const esp_err_t initErr = esp_wifi_init(&cfg);
+    if (initErr != ESP_OK && initErr != ESP_ERR_WIFI_INIT_STATE) {
+        vQueueDelete(gSniffQueue);
+        gSniffQueue = nullptr;
+        return false;
+    }
+
+    (void)esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_start() != ESP_OK) {
+        vQueueDelete(gSniffQueue);
+        gSniffQueue = nullptr;
+        return false;
+    }
+
+    (void)esp_wifi_set_ps(WIFI_PS_NONE);
+
+    wifi_promiscuous_filter_t filt = {};
+    filt.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT;
+    (void)esp_wifi_set_promiscuous_filter(&filt);
+    (void)esp_wifi_set_promiscuous_rx_cb(promiscuousRxCallback);
+    if (esp_wifi_set_promiscuous(true) != ESP_OK) {
+        stopPromiscuousRadio();
+        return false;
+    }
+    if (esp_wifi_set_channel(gSniffChannel, WIFI_SECOND_CHAN_NONE) != ESP_OK) {
+        stopPromiscuousRadio();
+        return false;
+    }
+
+    Serial.printf("[EyeOfRa][CYD#3] Promiscuous 0x5241 sniffer active on Ch %u\n", gSniffChannel);
+    return true;
+}
+
+struct SniffRect {
+    int x;
+    int y;
+    int w;
+    int h;
+
+    bool contains(int px, int py, int pad = 2) const {
+        return px >= (x - pad) && px <= (x + w + pad) && py >= (y - pad) && py <= (y + h + pad);
+    }
+};
+
+enum SniffCtrl : int {
+    SCTRL_KEY = 0,
+    SCTRL_CHAN = 1,
+    SCTRL_TAMPER = 2,
+    SCTRL_PSK = 3,
+    SCTRL_EXIT = 4,
+    SCTRL_COUNT = 5,
+};
+
+// Heap-allocated session state so loopTask uses <128 bytes of stack regardless of menu depth.
+struct SnifferSession {
+    bool keyEnabled = false; // Starts Key OFF per docs/EXHIBITION_CHECKLIST.md Step 5.3B
+    int focusedCtrl = SCTRL_KEY;
+    uint32_t capturedFrames = 0;
+    uint32_t sdSavedCount = 0;
+    uint32_t lastShownIgnored = 0;
+    uint32_t lastIgnoredTickMs = 0;
+
+    bool hasPacket = false;
+    bool showingTamperedSim = false;
+    EyeRaQueuedPacket dequeuedTmp = {};
+    EyeRaQueuedPacket cachedRaw = {};
+    EyeRaQueuedPacket tamperedRaw = {};
+    EyeRaCaptureRecord decoded = {};
+    SniffRect rects[SCTRL_COUNT] = {};
+    int boxY = 0;
+    int boxH = 0;
+};
+
+uint16_t statusBadgeColor(FrameDecryptStatus st) {
+    switch (st) {
+        case FrameDecryptStatus::OK_AUTHENTICATED: return kColGreenOk;
+        case FrameDecryptStatus::OK_PLAIN:
+        case FrameDecryptStatus::OK_WEAK_XOR: return kColorYellow;
+        case FrameDecryptStatus::LOCKED_NO_KEY: return kColAmberLock;
+        case FrameDecryptStatus::TAG_INVALID:
+        case FrameDecryptStatus::MALFORMED:
+        default: return kColRedAlert;
+    }
+}
+
+const char *shortSuiteStr(CipherSuite s) {
+    switch (s) {
+        case CipherSuite::PLAIN: return "PLAIN";
+        case CipherSuite::WEAK_XOR: return "WEAK-XOR";
+        case CipherSuite::AES_256_GCM:
+        default: return "AES-GCM";
+    }
+}
+
+String clipStr(const String &s, int maxChars) {
+    if (maxChars <= 3 || static_cast<int>(s.length()) <= maxChars) return s;
+    return s.substring(0, maxChars - 2) + "..";
+}
+
+void drawSniffButton(
+    const SniffRect &r,
+    const String &label,
+    bool focused,
+    bool filled,
+    uint16_t color
+) {
+    const uint16_t bg = bruceConfig.bgColor;
+    if (filled) {
+        tft.fillRoundRect(r.x, r.y, r.w, r.h, 3, color);
+        if (focused) { tft.drawRoundRect(r.x, r.y, r.w, r.h, 3, 0xFFFF); }
+        tft.setTextColor(bg, color);
+    } else {
+        tft.fillRoundRect(r.x, r.y, r.w, r.h, 3, bg);
+        tft.drawRoundRect(r.x, r.y, r.w, r.h, 3, focused ? 0xFFFF : color);
+        tft.setTextColor(focused ? 0xFFFF : color, bg);
+    }
+    tft.setTextSize(FP);
+    const int maxC = (r.w - 4) / LW;
+    tft.drawCentreString(clipStr(label, maxC), r.x + r.w / 2, r.y + (r.h - 8) / 2, 1);
+}
+
+void computeSnifferLayout(SnifferSession &s) {
+    const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 4;
+    const int innerW = tftWidth - 2 * innerX;
+    const int headerY = STATUS_BAR_HEIGHT + 1;
+
+    s.rects[SCTRL_EXIT] = {innerX + innerW - 28, headerY, 28, 16};
+
+    // Proportional 4-pill control bar (works cleanly in both 240px Portrait and 320px Landscape!)
+    const int gap = 2;
+    const int rowY = headerY + 18;
+    const int rowH = 21;
+    const int usable = innerW - 3 * gap;
+    const int wKey = (usable * 28) / 100;
+    const int wCh = (usable * 22) / 100;
+    const int wTamp = (usable * 26) / 100;
+    const int wPsk = usable - (wKey + wCh + wTamp);
+
+    int cx = innerX;
+    s.rects[SCTRL_KEY] = {cx, rowY, wKey, rowH};
+    cx += wKey + gap;
+    s.rects[SCTRL_CHAN] = {cx, rowY, wCh, rowH};
+    cx += wCh + gap;
+    s.rects[SCTRL_TAMPER] = {cx, rowY, wTamp, rowH};
+    cx += wTamp + gap;
+    s.rects[SCTRL_PSK] = {cx, rowY, wPsk, rowH};
+
+    s.boxY = rowY + rowH + 4;
+    s.boxH = tftHeight - BORDER_OFFSET_FROM_SCREEN_EDGE - 3 - s.boxY;
+}
+
+void renderSnifferControls(const SnifferSession &s) {
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t sec = bruceConfig.secColor;
+    const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 4;
+    const int innerW = tftWidth - 2 * innerX;
+    const int headerY = STATUS_BAR_HEIGHT + 1;
+    const int hdrMaxC = (innerW - 36) / LW;
+
+    tft.fillRect(innerX, headerY, innerW - 30, 16, kColHeaderBg);
+    tft.setTextSize(FP);
+    tft.setTextColor(pri, kColHeaderBg);
+    String hdr = "CYD#3 SNIFF CH" + String(gSniffChannel) + " | RA:" + String(s.capturedFrames);
+    tft.drawString(clipStr(hdr, hdrMaxC), innerX + 4, headerY + 4, 1);
+
+    drawSniffButton(s.rects[SCTRL_EXIT], "X", s.focusedCtrl == SCTRL_EXIT, false, kColRedAlert);
+    drawSniffButton(
+        s.rects[SCTRL_KEY],
+        s.keyEnabled ? "KEY:ON" : "KEY:OFF",
+        s.focusedCtrl == SCTRL_KEY,
+        s.keyEnabled,
+        s.keyEnabled ? kColGreenOk : kColAmberLock
+    );
+    drawSniffButton(
+        s.rects[SCTRL_CHAN],
+        "CH " + String(gSniffChannel),
+        s.focusedCtrl == SCTRL_CHAN,
+        false,
+        pri
+    );
+    drawSniffButton(
+        s.rects[SCTRL_TAMPER],
+        "TAMPER",
+        s.focusedCtrl == SCTRL_TAMPER,
+        s.showingTamperedSim,
+        s.showingTamperedSim ? kColRedAlert : sec
+    );
+    drawSniffButton(
+        s.rects[SCTRL_PSK],
+        "PSK",
+        s.focusedCtrl == SCTRL_PSK,
+        false,
+        sec
+    );
+}
+
+void renderSnifferStatusLineOnly(const SnifferSession &s) {
+    if (s.boxH < 44) return;
+    const uint16_t bg = bruceConfig.bgColor;
+    const uint16_t sec = bruceConfig.secColor;
+    const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 4;
+    const int innerW = tftWidth - 2 * innerX;
+    const int maxC = (innerW - 10) / LW;
+
+    String sdTag = sdcardMounted ? ("SD:" + String(s.sdSavedCount)) : String("NO-SD");
+    String statLine =
+        "0x5241:" + String(s.capturedFrames) + " IGN:" + String(s.lastShownIgnored) + " " + sdTag;
+    tft.fillRect(innerX + 4, s.boxY + 4, innerW - 8, 9, bg);
+    tft.setTextSize(FP);
+    tft.setTextColor(sec, bg);
+    tft.drawString(clipStr(statLine, maxC), innerX + 5, s.boxY + 4, 1);
+}
+
+void renderSnifferBox(const SnifferSession &s) {
+    if (s.boxH < 44) return;
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t sec = bruceConfig.secColor;
+    const uint16_t bg = bruceConfig.bgColor;
+    const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 4;
+    const int innerW = tftWidth - 2 * innerX;
+    const int maxC = (innerW - 10) / LW;
+
+    tft.fillRect(innerX, s.boxY, innerW, s.boxH, bg);
+    tft.drawRoundRect(innerX, s.boxY, innerW, s.boxH, 3, kColorYellowDim);
+
+    renderSnifferStatusLineOnly(s);
+
+    const int divY = s.boxY + 15;
+    tft.drawFastHLine(innerX + 3, divY, innerW - 6, kColorYellowDim);
+
+    tft.setTextSize(FP);
+    if (!s.hasPacket) {
+        tft.setTextColor(pri, bg);
+        tft.drawCentreString(
+            clipStr("Passive 802.11 Sniffer Ready", maxC), tftWidth / 2, divY + 14, 1
+        );
+        tft.setTextColor(sec, bg);
+        tft.drawCentreString(
+            clipStr("Filtering 0x5241 ('RA') on CH " + String(gSniffChannel), maxC),
+            tftWidth / 2,
+            divY + 28,
+            1
+        );
+        tft.drawCentreString(
+            clipStr(sdcardMounted ? "microSD Ready (/EyeOfRa)" : "Safe No-SD Mode Active", maxC),
+            tftWidth / 2,
+            divY + 42,
+            1
+        );
+        return;
+    }
+
+    const EyeRaCaptureRecord &rx = s.decoded;
+    String srcLine = "#" + String(rx.msg_seq) + " CYD#" + String(rx.sender_id) + " " +
+                     String(rx.rssi) + "dBm " + String(shortSuiteStr(rx.suite));
+    tft.setTextColor(pri, bg);
+    tft.drawString(clipStr(srcLine, maxC), innerX + 5, divY + 4, 1);
+
+    String macLine = "MAC: " + String(rx.sender_mac_str);
+    tft.setTextColor(sec, bg);
+    tft.drawString(clipStr(macLine, maxC), innerX + 5, divY + 16, 1);
+
+    String hexLine = "HEX: " + String(rx.cipher_hex);
+    tft.setTextColor(kColorYellowSoft, bg);
+    tft.drawString(clipStr(hexLine, maxC), innerX + 5, divY + 28, 1);
+
+    String msgLine;
+    uint16_t msgCol = kColorYellowSoft;
+    if (rx.status == FrameDecryptStatus::LOCKED_NO_KEY) {
+        msgLine = "MSG: <LOCKED - TAP KEY:ON>";
+        msgCol = kColAmberLock;
+    } else if (rx.status == FrameDecryptStatus::TAG_INVALID) {
+        msgLine = "MSG: <TAMPERED - TAG REJECTED>";
+        msgCol = kColRedAlert;
+    } else if (rx.status == FrameDecryptStatus::MALFORMED) {
+        msgLine = "MSG: <MALFORMED FRAME>";
+        msgCol = kColRedAlert;
+    } else {
+        msgLine = "MSG: \"" + String(rx.decrypted_text) + "\"";
+        msgCol = (rx.status == FrameDecryptStatus::OK_AUTHENTICATED) ? kColGreenOk : kColorYellowSoft;
+    }
+    tft.setTextColor(msgCol, bg);
+    tft.drawString(clipStr(msgLine, maxC), innerX + 5, divY + 40, 1);
+
+    const int badgeY = divY + 54;
+    const int badgeH = (s.boxY + s.boxH - badgeY - 4 > 24) ? 22 : (s.boxY + s.boxH - badgeY - 4);
+    if (badgeH >= 14) {
+        const uint16_t bCol = statusBadgeColor(rx.status);
+        tft.drawRoundRect(innerX + 4, badgeY, innerW - 8, badgeH, 3, bCol);
+        tft.setTextColor(bCol, bg);
+        tft.drawCentreString(
+            clipStr(decryptStatusToLabel(rx.status), maxC - 2),
+            tftWidth / 2,
+            badgeY + (badgeH - 8) / 2,
+            1
+        );
+    }
+}
+
+void redrawAllSniffer(const SnifferSession &s) {
+    drawMainBorder(true);
+#if defined(HAS_TOUCH)
+    TouchFooter();
+#endif
+    renderSnifferControls(s);
+    renderSnifferBox(s);
+}
+
+void decodeAndLogPacket(SnifferSession &s, const EyeRaQueuedPacket &pkt, bool writeSd) {
+    (void)decodeEyeRaWirePacket(
+        pkt.wire_bytes,
+        pkt.wire_len,
+        s.keyEnabled,
+        getActiveLabPsk(),
+        pkt.sender_mac,
+        pkt.timestamp_ms,
+        pkt.rssi,
+        pkt.channel,
+        s.decoded
+    );
+
+    Serial.printf(
+        "[EyeOfRa][CYD#3] seq=%u from=CYD#%u (%s) suite=%s key=%d status=%s msg=\"%s\"\n",
+        s.decoded.msg_seq,
+        s.decoded.sender_id,
+        s.decoded.sender_mac_str,
+        cipherSuiteToName(s.decoded.suite),
+        s.keyEnabled ? 1 : 0,
+        decryptStatusToLabel(s.decoded.status),
+        s.decoded.decrypted_text
+    );
+
+    if (writeSd && sdcardMounted) {
+        SnifferLogEntry entry;
+        entry.timestampMs = s.decoded.timestamp_ms;
+        entry.senderMac = String(s.decoded.sender_mac_str);
+        entry.senderId = s.decoded.sender_id;
+        entry.seq = s.decoded.msg_seq;
+        entry.suite = s.decoded.suite;
+        entry.cipherHex = String(s.decoded.cipher_hex);
+        entry.tagValid = s.decoded.tag_valid;
+        entry.decryptedText = String(s.decoded.decrypted_text);
+        String outJson;
+        if (logSnifferCaptureToSd(entry, outJson)) { ++s.sdSavedCount; }
+    }
+}
+
+} // namespace
+
+void runCyd3SnifferView(uint8_t &activeChannel) {
+    std::unique_ptr<SnifferSession> sess(new (std::nothrow) SnifferSession());
+    if (!sess) {
+        displayError("Out of heap for Sniffer", true);
+        return;
+    }
+
+    // Prepare microSD directories BEFORE Wi-Fi promiscuous bring-up (avoids deep-stack SPI mount mid-capture).
+    // Gracefully stays in safe No-SD fallback when no card is inserted (T-06).
+    if (sdcardMounted) { (void)ensureCaptureDirs(); }
+
+    if (!startPromiscuousRadio(activeChannel)) {
+        displayError("Sniffer Wi-Fi init failed", true);
+        stopPromiscuousRadio();
+        return;
+    }
+    activeChannel = gSniffChannel;
+
+#if defined(HAS_TOUCH)
+    const bool prevTouchZone = touchZoneOutsideFooterEnabled;
+    touchZoneOutsideFooterEnabled = false;
+#endif
+
+    computeSnifferLayout(*sess);
+    redrawAllSniffer(*sess);
+
+    delay(150);
+    touchPoint.pressed = false;
+    check(AnyKeyPress);
+
+    bool running = true;
+    while (running && !returnToMenu) {
+        // 1. Drain newly sniffed 0x5241 packets from the Wi-Fi driver queue
+        bool gotNew = false;
+        while (gSniffQueue != nullptr && xQueueReceive(gSniffQueue, &sess->dequeuedTmp, 0) == pdTRUE) {
+            ++sess->capturedFrames;
+            sess->cachedRaw = sess->dequeuedTmp;
+            sess->hasPacket = true;
+            sess->showingTamperedSim = false;
+            sess->lastShownIgnored = gSniffIgnoredTotal;
+            decodeAndLogPacket(*sess, sess->cachedRaw, true);
+            gotNew = true;
+        }
+        if (gotNew) {
+            renderSnifferControls(*sess);
+            renderSnifferBox(*sess);
+        }
+
+        // 2. Refresh non-lab ignored frame counter every 750ms without redrawing the whole screen
+        if (millis() - sess->lastIgnoredTickMs >= 750 &&
+            gSniffIgnoredTotal != sess->lastShownIgnored) {
+            sess->lastIgnoredTickMs = millis();
+            sess->lastShownIgnored = gSniffIgnoredTotal;
+            renderSnifferStatusLineOnly(*sess);
+        }
+
+        int triggered = -1;
+
+        // 3. Direct touchscreen tap handling
+        if (touchPoint.pressed) {
+            const int tx = touchPoint.x;
+            const int ty = touchPoint.y;
+            touchPoint.pressed = false;
+            if (ty <= tftHeight) {
+                for (int i = 0; i < SCTRL_COUNT; ++i) {
+                    if (sess->rects[i].contains(tx, ty, 2)) {
+                        sess->focusedCtrl = i;
+                        triggered = i;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 4. TouchFooter / button navigation
+        if (check(NextPress)) {
+            sess->focusedCtrl = (sess->focusedCtrl + 1) % SCTRL_COUNT;
+            renderSnifferControls(*sess);
+        } else if (check(PrevPress)) {
+            sess->focusedCtrl = (sess->focusedCtrl + SCTRL_COUNT - 1) % SCTRL_COUNT;
+            renderSnifferControls(*sess);
+        } else if (check(SelPress)) {
+            triggered = sess->focusedCtrl;
+        } else if (check(EscPress)) {
+            running = false;
+        }
+
+        // 5. Execute control action
+        if (triggered >= 0) {
+            switch (triggered) {
+                case SCTRL_KEY:
+                    sess->keyEnabled = !sess->keyEnabled;
+                    sess->showingTamperedSim = false;
+                    if (sess->hasPacket) {
+                        // Re-decode live on screen; if unlocking to KEY:ON, also save unlocked record to SD!
+                        decodeAndLogPacket(*sess, sess->cachedRaw, sess->keyEnabled);
+                    }
+                    renderSnifferControls(*sess);
+                    renderSnifferBox(*sess);
+                    break;
+
+                case SCTRL_CHAN:
+                    activeChannel = nextLabChan(gSniffChannel);
+                    gSniffChannel = activeChannel;
+                    (void)esp_wifi_set_channel(gSniffChannel, WIFI_SECOND_CHAN_NONE);
+                    renderSnifferControls(*sess);
+                    if (!sess->hasPacket) { renderSnifferBox(*sess); }
+                    break;
+
+                case SCTRL_TAMPER:
+                    if (sess->hasPacket) {
+                        sess->showingTamperedSim = !sess->showingTamperedSim;
+                        if (sess->showingTamperedSim) {
+                            sess->tamperedRaw = sess->cachedRaw;
+                            // Flip 1 bit of first ciphertext byte (offset 22) to prove GCM authentication failure
+                            if (sess->tamperedRaw.wire_len > kEyeRaHeaderLen) {
+                                sess->tamperedRaw.wire_bytes[kEyeRaHeaderLen] ^= 0x01u;
+                            }
+                            const bool prevKey = sess->keyEnabled;
+                            sess->keyEnabled = true; // Verify tag with key enabled to show TAG INVALID
+                            decodeAndLogPacket(*sess, sess->tamperedRaw, false);
+                            sess->keyEnabled = prevKey;
+                        } else {
+                            decodeAndLogPacket(*sess, sess->cachedRaw, false);
+                        }
+                        renderSnifferControls(*sess);
+                        renderSnifferBox(*sess);
+                    }
+                    break;
+
+                case SCTRL_PSK: {
+                    String edited = keyboard(String(getLabPassphrase()), 48, "Lab PSK Passphrase:");
+#if defined(HAS_TOUCH)
+                    touchZoneOutsideFooterEnabled = false;
+#endif
+                    if (isKeyboardAccepted(edited)) {
+                        setLabPassphrase(edited.c_str());
+                        sess->showingTamperedSim = false;
+                        if (sess->hasPacket) {
+                            decodeAndLogPacket(*sess, sess->cachedRaw, false);
+                        }
+                    }
+                    touchPoint.pressed = false;
+                    check(AnyKeyPress);
+                    redrawAllSniffer(*sess);
+                    break;
+                }
+
+                case SCTRL_EXIT:
+                    running = false;
+                    break;
+
+                default:
+                    break;
+            }
+        }
+
+        delay(15);
+    }
+
+#if defined(HAS_TOUCH)
+    touchZoneOutsideFooterEnabled = prevTouchZone;
+#endif
+    stopPromiscuousRadio();
+}
+
+} // namespace eye_of_ra

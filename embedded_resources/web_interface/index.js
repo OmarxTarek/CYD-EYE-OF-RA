@@ -579,9 +579,15 @@ async function autoReloadScreen() {
 /// TFT RENDER
 let loadingDrawn = false;
 const imageCache = {}; // global
+const offscreenTftCanvas = document.createElement("canvas");
 async function renderTFT(data) {
   loadingDrawn = false;
-  const canvas = $("#navigator-screen");
+  const visibleCanvas = $("#navigator-screen");
+  const canvas = offscreenTftCanvas;
+  if (!canvas.width || !canvas.height) {
+    canvas.width = visibleCanvas.width || 240;
+    canvas.height = visibleCanvas.height || 320;
+  }
   const ctx = canvas.getContext("2d");
 
   const loadImage = async (url) => {
@@ -634,10 +640,14 @@ async function renderTFT(data) {
   const getByteValue = (dataType) => {
     if (dataType === "int8") {
       return data[startData++];
-    } else if (dataType === "int16") {
+    } else if (dataType === "uint16") {
       let value = (data[startData] << 8) | data[startData + 1];
       startData += 2;
       return value;
+    } else if (dataType === "int16") {
+      let value = (data[startData] << 8) | data[startData + 1];
+      startData += 2;
+      return value >= 0x8000 ? value - 0x10000 : value;
     } else if (dataType.startsWith("s")) {
       let strLength = parseInt(dataType.substring(1));
       let strBytes = data.slice(startData, startData + strLength);
@@ -683,6 +693,9 @@ async function renderTFT(data) {
         if (key === "fs") {
           r[key] = r[key] === 0 ? "SD" : "FS"; // 0 for SD, 1 for FS
         }
+      } else if (["fg", "bg", "w", "h", "r", "ir", "rx", "ry", "wd", "size", "startAngle", "endAngle", "center", "ms"].includes(key)) {
+        lengthLeft -= 2;
+        r[key] = getByteValue("uint16");
       } else {
         lengthLeft -= 2;
         r[key] = getByteValue("int16");
@@ -714,8 +727,11 @@ async function renderTFT(data) {
     ctx.strokeStyle = "black";
     switch (fn) {
       case 99: // SCREEN_INFO
-        canvas.width = input.w;
-        canvas.height = input.h;
+        if (canvas.width !== input.w) canvas.width = input.w;
+        if (canvas.height !== input.h) canvas.height = input.h;
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        break;
       case 0: // FILLSCREEN
         ctx.fillStyle = color565toCSS(input.fg);
         ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -865,6 +881,10 @@ async function renderTFT(data) {
     }
   }
 
+  if (visibleCanvas.width !== canvas.width) visibleCanvas.width = canvas.width;
+  if (visibleCanvas.height !== canvas.height) visibleCanvas.height = canvas.height;
+  visibleCanvas.getContext("2d").drawImage(canvas, 0, 0);
+
   // Check if WiFi menu is present on screen and show/hide warning
   const wifiWarning = $("#wifi-warning");
   const allText = screenText.join(" ").toLowerCase();
@@ -917,6 +937,27 @@ btnForceReload.addEventListener("click", async (e) => {
   e.preventDefault();
   drawCanvasLoading();
   await reloadScreen();
+});
+
+$("#navigator-screen").addEventListener("click", async (e) => {
+  if (SCREEN_NAVIGATING) return;
+  const canvas = e.currentTarget;
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  const tx = Math.max(0, Math.min(canvas.width - 1, Math.round((e.clientX - rect.left) * scaleX)));
+  const ty = Math.max(0, Math.min(canvas.height - 1, Math.round((e.clientY - rect.top) * scaleY)));
+  SCREEN_NAVIGATING = true;
+  try {
+    drawCanvasLoading();
+    await requestPost("/touch", { x: tx, y: ty });
+    await reloadScreen();
+  } catch (err) {
+    console.error("Remote touch failed:", err);
+  } finally {
+    SCREEN_NAVIGATING = false;
+  }
 });
 
 window.ondragenter = () => $(".upload-area").classList.remove("hidden");
@@ -1624,7 +1665,8 @@ window.addEventListener("popstate", (event) => {
   } else {
     // Fallback: parse URL parameters
     const urlParams = getURLParams();
-    const drive = urlParams.drive || (sdCardAvailable ? "SD" : "LittleFS");
+    let drive = urlParams.drive || (sdCardAvailable ? "SD" : "LittleFS");
+    if (drive === "SD" && !sdCardAvailable) drive = "LittleFS";
     const path = urlParams.path || "/";
     fetchFiles(drive, path);
 
@@ -1676,9 +1718,12 @@ window.addEventListener("popstate", (event) => {
   let initialPath = urlParams.path;
   let editFile = urlParams.editFile;
 
-  // Validate and fallback to defaults if needed
-  if (!initialDrive) {
+  // Validate and fallback to defaults if needed (auto-switch to LittleFS if no SD card mounted)
+  if (!initialDrive || (initialDrive === "SD" && !sdCardAvailable)) {
     initialDrive = sdCardAvailable ? "SD" : "LittleFS";
+    if (urlParams.drive === "SD" && !sdCardAvailable) {
+      initialPath = "/";
+    }
   }
   if (!initialPath) {
     initialPath = "/";

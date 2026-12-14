@@ -9,6 +9,7 @@
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include <Arduino.h>
 #include <globals.h>
+#include <memory>
 #include <string.h>
 
 namespace eye_of_ra {
@@ -126,14 +127,15 @@ void computeLayout(TouchRect outRects[CTRL_COUNT], int &outBoxY, int &outBoxH) {
     // Top-right [X] button inside header bar
     outRects[CTRL_EXIT] = {innerX + innerW - 30, headerY, 30, 16};
 
-    // Row 1: [CYD#1] [AES-GCM] [KEY:ON] [SELF+OTA]
+    // Row 1: [CYD#1] [AES-GCM] [KEY:ON] [SELF+OTA] — proportional widths fit both 240px and 320px!
     const int gap = 2;
     const int row1Y = headerY + 18;
     const int row1H = 20;
-    const int w0 = 54;
-    const int w1 = 80;
-    const int w2 = 72;
-    const int w3 = innerW - (w0 + w1 + w2 + 3 * gap);
+    const int usable1 = innerW - 3 * gap;
+    const int w0 = (usable1 * 21) / 100;
+    const int w1 = (usable1 * 27) / 100;
+    const int w2 = (usable1 * 24) / 100;
+    const int w3 = usable1 - (w0 + w1 + w2);
     int cx = innerX;
     outRects[CTRL_NODE] = {cx, row1Y, w0, row1H};
     cx += w0 + gap;
@@ -143,13 +145,14 @@ void computeLayout(TouchRect outRects[CTRL_COUNT], int &outBoxY, int &outBoxH) {
     cx += w2 + gap;
     outRects[CTRL_LOOP] = {cx, row1Y, w3, row1H};
 
-    // Row 2: [MSG: ...] [EDIT] [TAMP:OFF] [SEND >>]
+    // Row 2: [MSG: ...] [EDIT] [TAMP:0] [SEND >>] — proportional widths fit both 240px and 320px!
     const int row2Y = row1Y + row1H + 3;
     const int row2H = 21;
-    const int w5 = 40;
-    const int w6 = 58;
-    const int w7 = 62;
-    const int w4 = innerW - (w5 + w6 + w7 + 3 * gap);
+    const int usable2 = innerW - 3 * gap;
+    const int w5 = (usable2 * 16) / 100;
+    const int w6 = (usable2 * 22) / 100;
+    const int w7 = (usable2 * 24) / 100;
+    const int w4 = usable2 - (w5 + w6 + w7);
     cx = innerX;
     outRects[CTRL_MSG] = {cx, row2Y, w4, row2H};
     cx += w4 + gap;
@@ -349,7 +352,23 @@ void redrawFullScreen(
 } // namespace
 
 void runCryptoLinkTransceiverView(uint8_t initialNodeId, uint8_t channel) {
-    EyeRaTransceiver trx;
+    struct TrxSession {
+        EyeRaTransceiver trx;
+        ViewState st;
+        EyeRaCaptureRecord incoming = {};
+        TouchRect rects[CTRL_COUNT] = {};
+        int boxY = 0;
+        int boxH = 0;
+    };
+    std::unique_ptr<TrxSession> sess(new (std::nothrow) TrxSession());
+    if (!sess) {
+        displayError("Out of heap for Transceiver", true);
+        return;
+    }
+    EyeRaTransceiver &trx = sess->trx;
+    ViewState &st = sess->st;
+    TouchRect *rects = sess->rects;
+
     trx.setNodeId(initialNodeId);
     if (!trx.start(channel)) {
         displayError("ESP-NOW init failed", true);
@@ -361,12 +380,10 @@ void runCryptoLinkTransceiverView(uint8_t initialNodeId, uint8_t channel) {
     touchZoneOutsideFooterEnabled = false;
 #endif
 
-    TouchRect rects[CTRL_COUNT] = {};
-    int boxY = 0;
-    int boxH = 0;
-    computeLayout(rects, boxY, boxH);
+    computeLayout(rects, sess->boxY, sess->boxH);
+    const int boxY = sess->boxY;
+    const int boxH = sess->boxH;
 
-    ViewState st;
     redrawFullScreen(trx, st, rects, boxY, boxH);
 
     delay(150);
@@ -376,12 +393,11 @@ void runCryptoLinkTransceiverView(uint8_t initialNodeId, uint8_t channel) {
     bool running = true;
     while (running && !returnToMenu) {
         // 1. Poll live incoming RX queue (from other CYDs over ESP-NOW or same-CYD loopback)
-        EyeRaCaptureRecord incoming = {};
         bool wasSelf = false;
         bool gotPacket = false;
-        while (trx.pollReceive(incoming, wasSelf)) {
+        while (trx.pollReceive(sess->incoming, wasSelf)) {
             st.hasRx = true;
-            st.lastRx = incoming;
+            st.lastRx = sess->incoming;
             st.lastRxWasSelf = wasSelf;
             gotPacket = true;
         }

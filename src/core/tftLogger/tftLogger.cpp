@@ -8,16 +8,171 @@ AUXILIARY FUNCTIONS TO CREATE THE JSONS
 */
 
 /* TFT LOGGER FUNCTIONS */
-tft_logger::tft_logger(int16_t w, int16_t h) : BRUCE_TFT_DRIVER(w, h) {}
+tft_logger::tft_logger(int16_t w, int16_t h) : BRUCE_TFT_DRIVER(w, h) {
+    logMutex = xSemaphoreCreateRecursiveMutex();
+}
 tft_logger::~tft_logger() {
     clearLog();
     if (log) free(log);
     if (images) free(images);
+    if (logMutex) vSemaphoreDelete(logMutex);
     log = nullptr;
     images = nullptr;
+    logMutex = NULL;
 }
 
+namespace {
+
+struct TftLogLockGuard {
+    SemaphoreHandle_t mtx;
+    explicit TftLogLockGuard(SemaphoreHandle_t m) : mtx(m) {
+        if (mtx) xSemaphoreTakeRecursive(mtx, portMAX_DELAY);
+    }
+    ~TftLogLockGuard() {
+        if (mtx) xSemaphoreGiveRecursive(mtx);
+    }
+};
+
+int16_t readBeInt16(const uint8_t *p) {
+    return static_cast<int16_t>((static_cast<uint16_t>(p[0]) << 8) | static_cast<uint16_t>(p[1]));
+}
+
+uint16_t readBeUint16(const uint8_t *p) {
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | static_cast<uint16_t>(p[1]));
+}
+
+bool getEntryBounds(const uint8_t *d, int &ex1, int &ey1, int &ex2, int &ey2) {
+    const uint8_t size = d[1];
+    const uint8_t fn = d[2];
+    if (size < 7) return false;
+
+    const int x = readBeInt16(&d[3]);
+    const int y = readBeInt16(&d[5]);
+
+    switch (fn) {
+        case DRAWRECT:
+        case FILLRECT:
+        case DRAWROUNDRECT:
+        case FILLROUNDRECT: {
+            if (size < 11) return false;
+            const int w = readBeUint16(&d[7]);
+            const int h = readBeUint16(&d[9]);
+            ex1 = x;
+            ey1 = y;
+            ex2 = x + w;
+            ey2 = y + h;
+            return true;
+        }
+        case DRAWCIRCLE:
+        case FILLCIRCLE:
+        case DRAWARC: {
+            if (size < 9) return false;
+            const int r = readBeUint16(&d[7]);
+            ex1 = x - r;
+            ey1 = y - r;
+            ex2 = x + r;
+            ey2 = y + r;
+            return true;
+        }
+        case DRAWELIPSE:
+        case FILLELIPSE: {
+            if (size < 11) return false;
+            const int rx = readBeUint16(&d[7]);
+            const int ry = readBeUint16(&d[9]);
+            ex1 = x - rx;
+            ey1 = y - ry;
+            ex2 = x + rx;
+            ey2 = y + ry;
+            return true;
+        }
+        case DRAWLINE:
+        case DRAWWIDELINE: {
+            if (size < 11) return false;
+            const int bx = readBeInt16(&d[7]);
+            const int by = readBeInt16(&d[9]);
+            ex1 = (x < bx) ? x : bx;
+            ey1 = (y < by) ? y : by;
+            ex2 = (x > bx) ? x : bx;
+            ey2 = (y > by) ? y : by;
+            return true;
+        }
+        case DRAWTRIAGLE:
+        case FILLTRIANGLE: {
+            if (size < 15) return false;
+            const int x2 = readBeInt16(&d[7]);
+            const int y2 = readBeInt16(&d[9]);
+            const int x3 = readBeInt16(&d[11]);
+            const int y3 = readBeInt16(&d[13]);
+            ex1 = x;
+            if (x2 < ex1) ex1 = x2;
+            if (x3 < ex1) ex1 = x3;
+            ey1 = y;
+            if (y2 < ey1) ey1 = y2;
+            if (y3 < ey1) ey1 = y3;
+            ex2 = x;
+            if (x2 > ex2) ex2 = x2;
+            if (x3 > ex2) ex2 = x3;
+            ey2 = y;
+            if (y2 > ey2) ey2 = y2;
+            if (y3 > ey2) ey2 = y3;
+            return true;
+        }
+        case DRAWFASTVLINE: {
+            if (size < 9) return false;
+            const int h = readBeUint16(&d[7]);
+            ex1 = x;
+            ey1 = y;
+            ex2 = x + 1;
+            ey2 = y + h;
+            return true;
+        }
+        case DRAWFASTHLINE: {
+            if (size < 9) return false;
+            const int w = readBeUint16(&d[7]);
+            ex1 = x;
+            ey1 = y;
+            ex2 = x + w;
+            ey2 = y + 1;
+            return true;
+        }
+        case DRAWPIXEL: {
+            ex1 = x;
+            ey1 = y;
+            ex2 = x + 1;
+            ey2 = y + 1;
+            return true;
+        }
+        case DRAWCENTRESTRING:
+        case DRAWRIGHTSTRING:
+        case DRAWSTRING:
+        case PRINT: {
+            if (size < 13) return false;
+            int txtSize = readBeUint16(&d[7]);
+            if (txtSize < 1) txtSize = 1;
+            const int charCount = static_cast<int>(size) - 13;
+            const int tw = (charCount > 0 ? charCount : 1) * LW * txtSize;
+            const int th = LH * txtSize;
+            if (fn == DRAWCENTRESTRING) {
+                ex1 = x - tw / 2;
+            } else if (fn == DRAWRIGHTSTRING) {
+                ex1 = x - tw;
+            } else {
+                ex1 = x;
+            }
+            ey1 = y;
+            ex2 = ex1 + tw;
+            ey2 = y + th;
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+} // namespace
+
 void tft_logger::clearLog() {
+    TftLogLockGuard lock(logMutex);
     if (log) memset(log, 0, sizeof(tftLog) * MAX_LOG_ENTRIES);
     if (images) memset(images, 0, MAX_LOG_IMAGES * MAX_LOG_IMG_PATH);
     logWriteIndex = 0;
@@ -25,10 +180,27 @@ void tft_logger::clearLog() {
 }
 
 void tft_logger::addLogEntry(const uint8_t *buffer, uint8_t size) {
-    if (!log) return;
-    memcpy(log[logWriteIndex].data, buffer, size);
-    logWriteIndex = (logWriteIndex + 1) % MAX_LOG_ENTRIES;
-    if (logCount < MAX_LOG_ENTRIES) ++logCount;
+    TftLogLockGuard lock(logMutex);
+    if (!log || size == 0 || size > MAX_LOG_SIZE) return;
+    if (logCount >= MAX_LOG_ENTRIES) {
+        // Compact any deleted tombstones first before evicting the oldest draw command
+        uint16_t dst = 0;
+        for (uint16_t src = 0; src < logCount; ++src) {
+            if (log[src].data[0] == LOG_PACKET_HEADER) {
+                if (dst != src) { log[dst] = log[src]; }
+                ++dst;
+            }
+        }
+        logCount = dst;
+        if (logCount >= MAX_LOG_ENTRIES) {
+            memmove(&log[0], &log[1], (MAX_LOG_ENTRIES - 1) * sizeof(tftLog));
+            logCount = MAX_LOG_ENTRIES - 1;
+        }
+    }
+    memset(log[logCount].data, 0, MAX_LOG_SIZE);
+    memcpy(log[logCount].data, buffer, size);
+    ++logCount;
+    logWriteIndex = logCount;
 }
 
 void tft_logger::logWriteHeader(uint8_t *buffer, uint8_t &pos, tftFuncs fn) {
@@ -43,6 +215,7 @@ void tft_logger::writeUint16(uint8_t *buffer, uint8_t &pos, uint16_t value) {
 }
 
 void tft_logger::setLogging(bool _log) {
+    TftLogLockGuard lock(logMutex);
     clearLog();
     if (_log) {
         size_t logBytes = sizeof(tftLog) * MAX_LOG_ENTRIES;
@@ -146,6 +319,7 @@ void tft_logger::getTftInfo() {
     pushLogIfUnique(l);
 }
 void tft_logger::getBinLog(uint8_t *outBuffer, size_t &outSize) {
+    TftLogLockGuard lock(logMutex);
     outSize = 0;
     // add Screen Info at the beginning of the Bin packet
     uint8_t buffer[16];
@@ -162,29 +336,30 @@ void tft_logger::getBinLog(uint8_t *outBuffer, size_t &outSize) {
     outSize += pos;
 
     if (!log) return;
-    for (int i = 0; i < logCount; i++) {
+    const size_t maxOutBytes = static_cast<size_t>(MAX_LOG_SIZE) * MAX_LOG_ENTRIES + 16;
+    for (uint16_t i = 0; i < logCount; i++) {
         if (log[i].data[0] != LOG_PACKET_HEADER) continue;
         uint8_t *entry = log[i].data;
         uint8_t fn = entry[2];
 
         if (fn == DRAWIMAGE) {
             if (!images) continue;
-            uint8_t imageSlot = entry[12]; // AA SS FN XX XX YY YY Ce Ce Ms Ms FS SLOT
-                                           // 0  1  2  3  4  5  6  7  8  9  10 11 12
+            uint8_t imageSlot = entry[12];
+            if (imageSlot >= MAX_LOG_IMAGES) continue;
             const char *imgPath = images[imageSlot];
-            size_t baseLen = 12; // AA SS FN XX XX YY YY Ce Ce Ms Ms FS + PATH
+            size_t baseLen = 12;
             size_t imgLen = strlen(imgPath);
-            if (outSize + baseLen + imgLen > MAX_LOG_SIZE * MAX_LOG_ENTRIES) continue;
+            if (outSize + baseLen + imgLen > maxOutBytes) continue;
 
             memcpy(outBuffer + outSize, entry, baseLen);
             outSize += baseLen;
             memcpy(outBuffer + outSize, imgPath, imgLen);
             outSize += imgLen;
 
-            outBuffer[outSize - imgLen - baseLen + 1] = baseLen + imgLen; // update packet size
+            outBuffer[outSize - imgLen - baseLen + 1] = baseLen + imgLen;
         } else {
             uint8_t size = entry[1];
-            if (outSize + size > MAX_LOG_SIZE * MAX_LOG_ENTRIES) continue;
+            if (size < 3 || outSize + size > maxOutBytes) continue;
             memcpy(outBuffer + outSize, entry, size);
             outSize += size;
         }
@@ -203,35 +378,66 @@ bool tft_logger::isLogEqual(const tftLog &a, const tftLog &b) {
 }
 
 void tft_logger::pushLogIfUnique(const tftLog &l) {
+    TftLogLockGuard lock(logMutex);
     if (!log) return;
-    for (int i = 0; i < logCount; i++) {
-        if (isLogEqual(log[i], l)) {
-            return; // Entry already exists
+    bool removedOld = false;
+    for (uint16_t i = 0; i < logCount; i++) {
+        if (log[i].data[0] == LOG_PACKET_HEADER && isLogEqual(log[i], l)) {
+            // Move identical draw call to top of Z-order instead of leaving it buried underneath
+            log[i].data[0] = 0;
+            removedOld = true;
         }
     }
-    memcpy(log[logWriteIndex].data, l.data, l.data[1]);
-    logWriteIndex = (logWriteIndex + 1) % MAX_LOG_ENTRIES;
-    if (logCount < MAX_LOG_ENTRIES) ++logCount;
+    if (removedOld) {
+        uint16_t dst = 0;
+        for (uint16_t src = 0; src < logCount; ++src) {
+            if (log[src].data[0] == LOG_PACKET_HEADER) {
+                if (dst != src) { log[dst] = log[src]; }
+                ++dst;
+            }
+        }
+        logCount = dst;
+        logWriteIndex = dst;
+    }
+    addLogEntry(l.data, l.data[1]);
     if (async_serial && asyncSerialQueue) { xQueueSend(asyncSerialQueue, &l, 0); }
 }
 
 bool tft_logger::removeLogEntriesInsideRect(int rx, int ry, int rw, int rh) {
-    bool r = false;
-    int rx1 = rx;
-    int ry1 = ry;
-    int rx2 = rx + rw;
-    int ry2 = ry + rh;
+    TftLogLockGuard lock(logMutex);
+    if (!log || rw <= 0 || rh <= 0) return false;
 
-    if (!log) return false;
-    for (int i = 0; i < logCount; i++) {
+    bool r = false;
+    // Allow 1px tolerance for anti-aliased / border-aligned primitives inside a cleared rect
+    const int rx1 = rx - 1;
+    const int ry1 = ry - 1;
+    const int rx2 = rx + rw + 1;
+    const int ry2 = ry + rh + 1;
+
+    for (uint16_t i = 0; i < logCount; i++) {
         uint8_t *data = log[i].data;
         if (data[0] != LOG_PACKET_HEADER) continue;
-        int px = (data[3] << 8) | data[4];
-        int py = (data[5] << 8) | data[6];
-        if (px >= rx1 && px < rx2 && py >= ry1 && py < ry2) {
-            data[0] = 0; // Mark as deleted
-            r = true;
+        const uint8_t fn = data[2];
+        if (fn == FILLSCREEN || fn == SCREEN_INFO) continue;
+
+        int ex1 = 0, ey1 = 0, ex2 = 0, ey2 = 0;
+        if (getEntryBounds(data, ex1, ey1, ex2, ey2)) {
+            if (ex1 >= rx1 && ey1 >= ry1 && ex2 <= rx2 && ey2 <= ry2) {
+                data[0] = 0;
+                r = true;
+            }
         }
+    }
+    if (r) {
+        uint16_t dst = 0;
+        for (uint16_t src = 0; src < logCount; ++src) {
+            if (log[src].data[0] == LOG_PACKET_HEADER) {
+                if (dst != src) { log[dst] = log[src]; }
+                ++dst;
+            }
+        }
+        logCount = dst;
+        logWriteIndex = dst;
     }
     return r;
 }
@@ -441,11 +647,19 @@ void tft_logger::drawFastHLine(int32_t x, int32_t y, int32_t w, int32_t fg) {
 void tft_logger::log_drawString(String s, tftFuncs fn, int32_t x, int32_t y) {
     if (!logging) return;
     if (!log) return;
-    if (removeLogEntriesInsideRect(
-            x, y, s.length() * LW * currentTextSize(), s.length() * LH * currentTextSize()
-        )) {
-        // debug purpose
-        // Serial.printf("Something was removed while processing: %s\n", s.c_str());
+    TftLogLockGuard lock(logMutex);
+
+    const int txtSize = currentTextSize() > 0 ? currentTextSize() : 1;
+    const int textW = static_cast<int>(s.length()) * LW * txtSize;
+    const int textH = LH * txtSize;
+    int boxX = x;
+    if (fn == DRAWCENTRESTRING) {
+        boxX = x - textW / 2;
+    } else if (fn == DRAWRIGHTSTRING) {
+        boxX = x - textW;
+    }
+    if (currentTextColor() != currentTextBgColor() && textW > 0) {
+        removeLogEntriesInsideRect(boxX, y, textW, textH);
     }
 
     uint8_t buffer[MAX_LOG_SIZE];
@@ -502,13 +716,14 @@ int16_t tft_logger::drawRightString(const String &string, int32_t x, int32_t y, 
 void tft_logger::log_print(String s) {
     if (!logging) return;
     if (!log) return;
+    TftLogLockGuard lock(logMutex);
 
-    removeLogEntriesInsideRect(
-        getCursorX() - 1,
-        getCursorY() - 1,
-        s.length() * LW * currentTextSize() + 2,
-        s.length() * LH * currentTextSize() + 2
-    );
+    const int txtSize = currentTextSize() > 0 ? currentTextSize() : 1;
+    const int textW = static_cast<int>(s.length()) * LW * txtSize;
+    const int textH = LH * txtSize;
+    if (currentTextColor() != currentTextBgColor() && textW > 0) {
+        removeLogEntriesInsideRect(getCursorX(), getCursorY(), textW, textH);
+    }
 
     uint8_t buffer[MAX_LOG_SIZE];
     uint8_t pos = 0;
