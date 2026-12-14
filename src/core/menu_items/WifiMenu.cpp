@@ -102,7 +102,11 @@ void WifiMenu::optionsMenu() {
                        }});
     options.push_back({"Wireguard", wg_setup});
     options.push_back({"Responder", responder});
+#if defined(EYE_OF_RA_LEAN_MENU)
+    options.push_back({"RaGotchi", brucegotchi_start});
+#else
     options.push_back({"Brucegotchi", brucegotchi_start});
+#endif
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
     options.push_back({"WiFite", wifite_menu});
 #endif
