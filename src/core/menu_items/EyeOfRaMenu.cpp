@@ -1,12 +1,14 @@
 #include "EyeOfRaMenu.h"
 
 #include "core/display.h"
+#include "core/menu_items/ConfigMenu.h"
 #include "core/sd_functions.h"
 #include "core/settings.h"
 #include "core/utils.h"
-#include "modules/eye_of_ra/crypto_attack/crypto_link.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include "modules/eye_of_ra/ui/lab_notice.h"
+#include "modules/eye_of_ra/ui/logo_bits.h"
+#include "modules/others/qrcode_menu.h"
 #include <LittleFS.h>
 #include <globals.h>
 
@@ -14,8 +16,10 @@ void EyeOfRaMenu::optionsMenu() {
     returnToMenu = false;
     while (!returnToMenu) {
         options.clear();
-        options.push_back({"3-CYD Crypto Link", eye_of_ra::runCryptoLinkMenu});
         options.push_back({"Edit UI & Display", [this]() { editUiDisplayMenu(); }});
+        options.push_back({"Device Config", []() { ConfigMenu().optionsMenu(); }});
+        options.push_back({"QRCodes", qrcode_menu});
+        options.push_back({"Lab Notice", []() { eye_of_ra::showAuthorizedLabNotice(); }});
         options.push_back({"UI Config Files", []() { loopSD(LittleFS); }});
         options.push_back({"About Eye of Ra", eye_of_ra::showEyeOfRaAbout});
         addOptionToMainMenu();
@@ -26,18 +30,87 @@ void EyeOfRaMenu::optionsMenu() {
 }
 
 void EyeOfRaMenu::editUiDisplayMenu() {
+    auto applyColorPreset = [](uint16_t pri, uint16_t sec) {
+        uint16_t bg = 0x0000;
+        bruceConfig._setUiColor(pri, &sec, &bg);
+        bruceConfig.saveFile();
+    };
+
+    auto applyOrientation = [](int rot) {
+        bruceConfigPins.setRotation(rot);
+        tft.setRotation(rot);
+        tft.setRotation(rot);
+        if (rot & 0b01) {
+            tftWidth = TFT_HEIGHT;
+#if defined(HAS_TOUCH)
+            tftHeight = TFT_WIDTH - TOUCH_FOOTER_HEIGHT;
+#else
+            tftHeight = TFT_WIDTH;
+#endif
+        } else {
+            tftWidth = TFT_WIDTH;
+#if defined(HAS_TOUCH)
+            tftHeight = TFT_HEIGHT - TOUCH_FOOTER_HEIGHT;
+#else
+            tftHeight = TFT_HEIGHT;
+#endif
+        }
+        tft.fillScreen(bruceConfig.bgColor);
+    };
+
     while (true) {
         std::vector<Option> uiOpts = {
-            {"UI Color",        []() { setUIColor(); }                      },
-            {"UI Theme",        []() { setTheme(); }                        },
-            {"Menu Layout",     []() { setMainMenuStyleMenu(); }            },
-            {"Brightness",      []() { setBrightnessMenu(); }               },
-            {"Dim Time",        []() { setDimmerTimeMenu(); }               },
-            {"Orientation",     []() { lambdaHelper(gsetRotation, true)(); }},
+            {"Menu Design (A / B)",
+             []() {
+                 std::vector<Option> designOpts = {
+                     {"Design A: Command Quad",
+                      []() { bruceConfig.setMainMenuStyle(MAIN_MENU_GRID); },
+                      bruceConfig.mainMenuStyle == MAIN_MENU_GRID},
+                     {"Design B: Split-Deck",
+                      []() { bruceConfig.setMainMenuStyle(MAIN_MENU_SPLIT_DECK); },
+                      bruceConfig.mainMenuStyle == MAIN_MENU_SPLIT_DECK},
+                     {"Classic Carousel",
+                      []() { bruceConfig.setMainMenuStyle(MAIN_MENU_CAROUSEL); },
+                      bruceConfig.mainMenuStyle == MAIN_MENU_CAROUSEL},
+                     {"Back", []() {}},
+                 };
+                 loopOptions(designOpts, MENU_TYPE_SUBMENU, "Menu Design");
+             }},
+            {"UI Color (5 Presets)",
+             [&]() {
+                 std::vector<Option> colorOpts = {
+                     {"Yellow (Default)", [&]() { applyColorPreset(0xFFE0, 0x9D00); }, bruceConfig.priColor == 0xFFE0, nullptr, nullptr, false, true, true, 0xFFE0},
+                     {"Blue",             [&]() { applyColorPreset(0x06BF, 0x0397); }, bruceConfig.priColor == 0x06BF, nullptr, nullptr, false, true, true, 0x06BF},
+                     {"Green",            [&]() { applyColorPreset(0x07EC, 0x04A6); }, bruceConfig.priColor == 0x07EC, nullptr, nullptr, false, true, true, 0x07EC},
+                     {"Red",              [&]() { applyColorPreset(0xF945, 0x9082); }, bruceConfig.priColor == 0xF945, nullptr, nullptr, false, true, true, 0xF945},
+                     {"White",            [&]() { applyColorPreset(0xFFFF, 0xAD55); }, bruceConfig.priColor == 0xFFFF, nullptr, nullptr, false, true, true, 0xFFFF},
+                     {"Custom RGB...",    []() { setUIColor(); }},
+                     {"Back",             []() {}},
+                 };
+                 loopOptions(colorOpts, MENU_TYPE_SUBMENU, "UI Color");
+             }},
+            {"Orientation",
+             [&]() {
+                 const int curRot = bruceConfigPins.rotation;
+                 const int horizDefault = ROTATION;
+                 const int horizFlip = (ROTATION > 1) ? (ROTATION - 2) : (ROTATION + 2);
+                 const int vertDefault = (ROTATION > 0) ? (ROTATION - 1) : 3;
+                 const int vertFlip = (ROTATION == 3) ? 0 : (ROTATION + 1);
+                 std::vector<Option> oriOpts = {
+                     {"Horizontal (Default)", [&]() { applyOrientation(horizDefault); }, curRot == horizDefault},
+                     {"Horizontal (Flipped)", [&]() { applyOrientation(horizFlip); },    curRot == horizFlip   },
+                     {"Vertical (Portrait)",  [&]() { applyOrientation(vertDefault); },  curRot == vertDefault },
+                     {"Vertical (Flipped)",   [&]() { applyOrientation(vertFlip); },     curRot == vertFlip    },
+                     {"Back",                 []() {}},
+                 };
+                 loopOptions(oriOpts, MENU_TYPE_SUBMENU, "Orientation");
+             }},
+            {"Brightness",      []() { setBrightnessMenu(); }  },
+            {"Dim Time",        []() { setDimmerTimeMenu(); }  },
 #if defined(HAS_RESISTIVE_TOUCH)
-            {"Calibrate Touch", []() { calibrateTouch(); }                  },
+            {"Calibrate Touch", []() { calibrateTouch(); }     },
 #endif
-            {"Back",            []() {}                                     },
+            {"Back",            []() {}                        },
         };
 
         const int selected = loopOptions(uiOpts, MENU_TYPE_SUBMENU, "Edit UI & Display");
@@ -48,37 +121,57 @@ void EyeOfRaMenu::editUiDisplayMenu() {
 void EyeOfRaMenu::drawIcon(float scale) {
     clearIconArea();
 
-    const int outerR = (int)(scale * 34);
-    const int eyeW = (int)(scale * 26);
-    const int eyeH = (int)(scale * 13);
-    const int irisR = (int)(scale * 8);
-    const int pupilR = (int)(scale * 4);
-    const int lineW = (scale * 3 > 1.0f) ? (int)(scale * 3) : 1;
+    // Render the authentic Eye of Ra boot logo (113x66 2-bit PROGMEM bitmap)
+    // scaled cleanly to fit the tile, adapting dynamically to any of the 5 UI colors.
+    int dstH = (int)(scale * 64.0f);
+    if (dstH < 24) dstH = 24;
+    if (dstH > 66) dstH = 66;
+    int dstW = (dstH * eye_of_ra::kEyeLogoCols) / eye_of_ra::kEyeLogoRows;
 
+    const int x0 = iconCenterX - dstW / 2;
+    const int y0 = iconCenterY - dstH / 2;
     const uint16_t fg = bruceConfig.priColor;
     const uint16_t bg = bruceConfig.bgColor;
+    const bool inverted = (fg == TFT_BLACK || fg == 0x0000);
 
-    tft.drawCircle(iconCenterX, iconCenterY, outerR, fg);
-    if (outerR > 4) { tft.drawCircle(iconCenterX, iconCenterY, outerR - 3, fg); }
+    auto scale565 = [](uint16_t c, uint8_t num, uint8_t den) -> uint16_t {
+        uint16_t r = (((c >> 11) & 0x1F) * num) / den;
+        uint16_t g = (((c >> 5) & 0x3F) * num) / den;
+        uint16_t b = ((c & 0x1F) * num) / den;
+        return (uint16_t)((r << 11) | (g << 5) | b);
+    };
 
-    tft.drawWideLine(iconCenterX - eyeW, iconCenterY, iconCenterX, iconCenterY - eyeH, lineW, fg, fg);
-    tft.drawWideLine(iconCenterX, iconCenterY - eyeH, iconCenterX + eyeW, iconCenterY, lineW, fg, fg);
-    tft.drawWideLine(iconCenterX - eyeW, iconCenterY, iconCenterX, iconCenterY + eyeH, lineW, fg, fg);
-    tft.drawWideLine(iconCenterX, iconCenterY + eyeH, iconCenterX + eyeW, iconCenterY, lineW, fg, fg);
+    const uint16_t baseCol = inverted ? bg : fg;
+    // 4-shade palette adapted dynamically to current UI color (Yellow, Blue, Green, Red, White)
+    const uint16_t palette[4] = {
+        bg,
+        inverted ? scale565(baseCol, 6, 10) : scale565(baseCol, 3, 10),
+        inverted ? scale565(baseCol, 3, 10) : scale565(baseCol, 6, 10),
+        fg,
+    };
 
-    const int browY = iconCenterY - eyeH - (int)(scale * 6);
-    tft.drawWideLine(iconCenterX - eyeW, browY + (int)(scale * 3), iconCenterX, browY, lineW, fg, fg);
-    tft.drawWideLine(iconCenterX, browY, iconCenterX + eyeW, browY + (int)(scale * 3), lineW, fg, fg);
+    auto sampleSrc = [](int sx, int sy) -> uint8_t {
+        if (sx < 0 || sx >= eye_of_ra::kEyeLogoCols || sy < 0 || sy >= eye_of_ra::kEyeLogoRows) return 0;
+        const int idx = sy * eye_of_ra::kEyeLogoCols + sx;
+        const uint8_t byteVal = pgm_read_byte(&eye_of_ra::kEyeLogoPacked[idx >> 2]);
+        return (byteVal >> ((idx & 3) * 2)) & 0x03;
+    };
 
-    tft.fillCircle(iconCenterX, iconCenterY, irisR, fg);
-    tft.fillCircle(iconCenterX, iconCenterY, pupilR, bg);
-
-    const int tailTopY = iconCenterY + eyeH;
-    const int tailBotY = iconCenterY + (int)(scale * 25);
-    tft.drawWideLine(
-        iconCenterX + (int)(scale * 5), tailTopY, iconCenterX + (int)(scale * 5), tailBotY, lineW, fg, fg
-    );
-    tft.drawWideLine(
-        iconCenterX, tailTopY, iconCenterX - (int)(scale * 14), tailBotY - (int)(scale * 2), lineW, fg, fg
-    );
+    for (int dy = 0; dy < dstH; ++dy) {
+        const int sy0 = (dy * eye_of_ra::kEyeLogoRows) / dstH;
+        const int sy1 = ((dy + 1) * eye_of_ra::kEyeLogoRows - 1) / dstH;
+        for (int dx = 0; dx < dstW; ++dx) {
+            const int sx0 = (dx * eye_of_ra::kEyeLogoCols) / dstW;
+            const int sx1 = ((dx + 1) * eye_of_ra::kEyeLogoCols - 1) / dstW;
+            // Max-pool over the mapped source cell so thin lines of the Eye stay crisp
+            uint8_t best = 0;
+            for (int sy = sy0; sy <= sy1; ++sy) {
+                for (int sx = sx0; sx <= sx1; ++sx) {
+                    const uint8_t v = sampleSrc(sx, sy);
+                    if (v > best) best = v;
+                }
+            }
+            if (best > 0) { tft.drawPixel(x0 + dx, y0 + dy, palette[best]); }
+        }
+    }
 }

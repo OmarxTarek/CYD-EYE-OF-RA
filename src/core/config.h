@@ -18,8 +18,9 @@
 enum EvilPortalPasswordMode { FULL_PASSWORD = 0, FIRST_LAST_CHAR = 1, HIDE_PASSWORD = 2, SAVE_LENGTH = 3 };
 
 // How the main menu presents the modules:
-// CAROUSEL shows one big icon at a time, GRID exposes every module as a selectable cell
-enum MainMenuStyle { MAIN_MENU_CAROUSEL = 0, MAIN_MENU_GRID = 1 };
+// CAROUSEL shows one big icon at a time, GRID = Design A (Command Quad),
+// SPLIT_DECK = Design B (Oracle Split-Deck)
+enum MainMenuStyle { MAIN_MENU_CAROUSEL = 0, MAIN_MENU_GRID = 1, MAIN_MENU_SPLIT_DECK = 2 };
 
 class BruceConfig : public BruceTheme {
 public:

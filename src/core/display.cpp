@@ -549,12 +549,10 @@ int loopOptions(
 ) {
     if (options.empty()) return -1;
 
-    bool useTapToSelect = menuType == MENU_TYPE_REGULAR ||
-                          (bruceConfig.mainMenuStyle == MAIN_MENU_GRID && menuType == MENU_TYPE_MAIN);
-    if (menuType == MENU_TYPE_SUBMENU) {
-        useTapToSelect = false;
-        touchZoneOutsideFooterEnabled = true;
-    }
+    bool useTapToSelect = menuType == MENU_TYPE_REGULAR || menuType == MENU_TYPE_SUBMENU ||
+                          ((bruceConfig.mainMenuStyle == MAIN_MENU_GRID ||
+                            bruceConfig.mainMenuStyle == MAIN_MENU_SPLIT_DECK) &&
+                           menuType == MENU_TYPE_MAIN);
 
     bool prevTouchZoneOutsideFooterEnabled = touchZoneOutsideFooterEnabled;
     if (useTapToSelect) touchZoneOutsideFooterEnabled = false;
@@ -616,7 +614,8 @@ int loopOptions(
     unsigned long menuOpenTs =
         0; // timestamp when this menu was first rendered (per-invocation, not shared across nested menus)
 #if defined(HAS_TOUCH)
-    bool showEscButton = useTapToSelect && menuType == MENU_TYPE_REGULAR;
+    bool showEscButton =
+        useTapToSelect && (menuType == MENU_TYPE_REGULAR || menuType == MENU_TYPE_SUBMENU);
     const int escW = 5 * LW * FM + 4;
     const int escH = LH * FM + 4;
     const int escX = tftWidth - BORDER_OFFSET_FROM_SCREEN_EDGE - 2 - escW;
@@ -705,8 +704,10 @@ int loopOptions(
         // Tap-to-select: a tap on a different item just selects it (redraw); a second tap on the
         // item that's already selected fires SelPress to execute it, same as the physical button.
         if (useTapToSelect && touchPoint.pressed) {
+            bool hitOption = false;
             for (size_t i = 0; i < options.size(); i++) {
                 if (options[i].enabled && options[i].contain(touchPoint.x, touchPoint.y)) {
+                    hitOption = true;
                     if (static_cast<int>(i) == index) SelPress = true;
                     else {
                         index = static_cast<int>(i);
@@ -714,6 +715,12 @@ int loopOptions(
                     }
                     break;
                 }
+            }
+            // In Design B (Oracle Split-Deck), tapping the Hero Preview / [ OPEN > ] panel launches the selected module
+            if (!hitOption && menuType == MENU_TYPE_MAIN &&
+                bruceConfig.mainMenuStyle == MAIN_MENU_SPLIT_DECK &&
+                touchPoint.y > STATUS_BAR_HEIGHT && touchPoint.y < tftHeight) {
+                SelPress = true;
             }
             touchPoint.pressed = false;
         }
@@ -1148,120 +1155,202 @@ Opt_Coord drawOptions(
 
 /***************************************************************************************
 ** Function name: drawSubmenu
-** Description:   Função para desenhar e mostrar as opçoes de contexto
+** Description:   Original Eye of Ra Tactical Card List Submenu UI
+**                (Black + Electric Yellow cards, direct tap-to-select, scroll rail)
 ***************************************************************************************/
 void drawSubmenu(int index, std::vector<Option> &options, const char *title) {
     drawStatusBar();
-    int menuSize = options.size();
-    tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+    const int menuSize = static_cast<int>(options.size());
+    if (menuSize <= 0) return;
+
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t sec = bruceConfig.secColor;
+    const uint16_t bg = bruceConfig.bgColor;
+    auto scale565 = [](uint16_t c, uint8_t num, uint8_t den) -> uint16_t {
+        uint16_t r = (((c >> 11) & 0x1F) * num) / den;
+        uint16_t g = (((c >> 5) & 0x3F) * num) / den;
+        uint16_t b = ((c & 0x1F) * num) / den;
+        return (uint16_t)((r << 11) | (g << 5) | b);
+    };
+    const uint16_t kHeaderBg = scale565(pri, 1, 8);
+    const uint16_t kCardBorder = scale565(pri, 3, 10);
+    const uint16_t kRailTrack = scale565(pri, 1, 6);
+
+    const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 4;
+    const int innerW = tftWidth - 2 * innerX;
+
+    // 1. Tactical Section Header Strip
+    const int hdrY = STATUS_BAR_HEIGHT - 2;
+    const int hdrH = 18;
+    tft.fillRect(innerX, hdrY, innerW, hdrH, kHeaderBg);
+    tft.fillRect(innerX, hdrY, 3, hdrH, pri);
+    tft.drawFastHLine(innerX, hdrY + hdrH - 1, innerW, pri);
+
+    String hdrTitle = "// ";
+    if (title && title[0] != '\0') {
+        String tStr(title);
+        tStr.toUpperCase();
+        hdrTitle += tStr;
+    } else {
+        hdrTitle += "MENU";
+    }
     tft.setTextSize(FP);
-    tft.drawPixel(0, 0, 0);
-    tft.fillRect(
-        BORDER_OFFSET_FROM_SCREEN_EDGE + 1,
-        STATUS_BAR_HEIGHT,
-        tftWidth - 2 * (BORDER_OFFSET_FROM_SCREEN_EDGE + 1),
-        LH * FP,
-        bruceConfig.bgColor
-    );
-    tft.drawString(title, BORDER_PAD_X, STATUS_BAR_HEIGHT);
+    tft.setTextColor(pri, kHeaderBg);
+    tft.drawString(hdrTitle, innerX + 7, hdrY + 5, 1);
 
-    int selectedTextSize = options[index].label.length() <= tftWidth / (LW * FG) - 1 ? FG : FM;
-    int selectedTextH = selectedTextSize * LH;
-    int neighborTextH = FM * LH;
-    int rowGap = FP * (LH / 2);
-    int rowPitch = FG * LH + rowGap;
-    int rowClearH = FG * LH + rowGap;
+    char counterBuf[16];
+    snprintf(counterBuf, sizeof(counterBuf), "%02d/%02d", index + 1, menuSize);
+    tft.setTextColor(sec, kHeaderBg);
+    tft.drawRightString(counterBuf, innerX + innerW - 5, hdrY + 5, 1);
 
-    // Keep the title row intact and center the selected option in the remaining content area.
-    int contentTop = STATUS_BAR_HEIGHT + LH * FP + 4;
-    int contentBottom = tftHeight - BORDER_OFFSET_FROM_SCREEN_EDGE - 1;
-    int middle = contentTop + (contentBottom - contentTop) / 2;
+    // 2. Card List Geometry (5 comfortable touch cards per page on 320x240)
+    const int listTop = hdrY + hdrH + 4;
+    const int listBottom = tftHeight - BORDER_OFFSET_FROM_SCREEN_EDGE - 3;
+    const int listH = listBottom - listTop;
 
-    tft.fillRect(
-        BORDER_OFFSET_FROM_SCREEN_EDGE + 1,
-        contentTop,
-        tftWidth - 2 * (BORDER_OFFSET_FROM_SCREEN_EDGE + 1),
-        contentBottom - contentTop,
-        bruceConfig.bgColor
-    );
+    const int maxRows = (listH >= 145) ? 5 : 4;
+    const bool hasPaging = menuSize > maxRows;
+    const int railW = hasPaging ? 16 : 0;
+    const int cardX = innerX;
+    const int cardW = hasPaging ? (innerW - railW - 4) : innerW;
+    const int gap = 3;
+    const int cardH = (listH - (maxRows - 1) * gap) / maxRows;
 
-    int spaceAbove = middle - contentTop - neighborTextH / 2;
-    int spaceBelow = contentBottom - middle - neighborTextH / 2;
-    int neighborSpaceEachSide = spaceAbove < spaceBelow ? spaceAbove : spaceBelow;
-    int maxNeighbors = neighborSpaceEachSide > 0 ? neighborSpaceEachSide / rowPitch : 0;
-    int maxByList = (menuSize - 1) / 2;
-    int neighbors = maxNeighbors < maxByList ? maxNeighbors : maxByList;
-    if (neighbors < 0) neighbors = 0;
+    // Reset all option hitboxes so off-page entries are never tappable
+    for (auto &opt : options) {
+        opt.x = 0;
+        opt.y = 0;
+        opt.w = 0;
+        opt.h = 0;
+    }
+#if defined(HAS_TOUCH)
+    s_pageUpVisible = false;
+    s_pageDownVisible = false;
+#endif
 
-    tft.setTextSize(FM);
-    for (int k = neighbors; k >= 1; k--) {
-        int idx = ((index - k) % menuSize + menuSize) % menuSize;
-        int itemCenterY = middle - k * rowPitch;
-        int y = itemCenterY - neighborTextH / 2;
-        tft.setTextColor(options[idx].enabled ? bruceConfig.secColor : TFT_DARKGREY);
-        tft.fillRect(
-            BORDER_OFFSET_FROM_SCREEN_EDGE + 1,
-            itemCenterY - rowClearH / 2,
-            tftWidth - 2 * (BORDER_OFFSET_FROM_SCREEN_EDGE + 1),
-            rowClearH,
-            bruceConfig.bgColor
-        );
-        tft.drawCentreString(options[idx].label, tftWidth / 2, y, SMOOTH_FONT);
+    // Clear content area cleanly
+    tft.fillRect(innerX, listTop, innerW, listH, bg);
+
+    const int page = index / maxRows;
+    const int pageStart = page * maxRows;
+    const int pageEnd = (pageStart + maxRows < menuSize) ? (pageStart + maxRows) : menuSize;
+
+    for (int row = 0; row < (pageEnd - pageStart); ++row) {
+        const int i = pageStart + row;
+        const int cy = listTop + row * (cardH + gap);
+        const bool isSel = (i == index);
+        const bool isEnabled = options[i].enabled;
+
+        // Register direct touch hitbox
+        options[i].x = cardX;
+        options[i].y = cy;
+        options[i].w = cardW;
+        options[i].h = cardH;
+
+        String label = options[i].label;
+        const int textSize = FM;
+        const int textH = LH * textSize;
+        const int textY = cy + (cardH - textH) / 2;
+
+        if (isSel) {
+            const uint16_t fillCol = isEnabled ? (options[i].hasColor ? options[i].color : pri) : TFT_DARKGREY;
+            tft.fillRoundRect(cardX, cy, cardW, cardH, 4, fillCol);
+
+            // Left chevron
+            tft.setTextSize(FM);
+            tft.setTextColor(bg, fillCol);
+            tft.drawString(">", cardX + 5, textY, 1);
+
+            // Label (clipped to leave room for [OK] badge)
+            const int labelX = cardX + 20;
+            const int rightReserve = 28;
+            const int maxChars = (cardW - 20 - rightReserve) / (LW * textSize);
+            if (maxChars > 3 && static_cast<int>(label.length()) > maxChars) {
+                label = label.substring(0, maxChars - 2) + "..";
+            }
+            tft.drawString(label, labelX, textY, 1);
+
+            // Crisp right [OK] hint
+            tft.setTextSize(FP);
+            tft.drawRightString("OK", cardX + cardW - 6, cy + (cardH - LH * FP) / 2, 1);
+        } else {
+            tft.fillRoundRect(cardX, cy, cardW, cardH, 4, bg);
+            tft.drawRoundRect(cardX, cy, cardW, cardH, 4, kCardBorder);
+
+            // Index badge on the left (01, 02, ...)
+            char idxBuf[6];
+            snprintf(idxBuf, sizeof(idxBuf), "%02d", i + 1);
+            tft.setTextSize(FP);
+            tft.setTextColor(isEnabled ? kCardBorder : TFT_DARKGREY, bg);
+            tft.drawString(idxBuf, cardX + 6, cy + (cardH - LH * FP) / 2, 1);
+
+            // Label
+            const int labelX = cardX + 24;
+            const int maxChars = (cardW - 28) / (LW * textSize);
+            if (maxChars > 3 && static_cast<int>(label.length()) > maxChars) {
+                label = label.substring(0, maxChars - 2) + "..";
+            }
+            const uint16_t txtCol =
+                !isEnabled ? TFT_DARKGREY : (options[i].hasColor ? options[i].color : sec);
+            tft.setTextSize(FM);
+            tft.setTextColor(txtCol, bg);
+            tft.drawString(label, labelX, textY, 1);
+        }
     }
 
-    // Selected item
-    tft.setTextSize(selectedTextSize);
-    tft.setTextColor(options[index].enabled ? bruceConfig.priColor : TFT_DARKGREY);
-    tft.fillRect(
-        BORDER_OFFSET_FROM_SCREEN_EDGE + 1,
-        middle - rowClearH / 2,
-        tftWidth - 2 * (BORDER_OFFSET_FROM_SCREEN_EDGE + 1),
-        rowClearH,
-        bruceConfig.bgColor
-    );
-    tft.drawCentreString(options[index].label, tftWidth / 2, middle - selectedTextH / 2, SMOOTH_FONT);
-    tft.drawFastHLine(
-        tftWidth / 2 - strlen(options[index].label.c_str()) * selectedTextSize * LW / 2,
-        middle + selectedTextH / 2 + 1,
-        strlen(options[index].label.c_str()) * selectedTextSize * LW,
-        bruceConfig.priColor
-    );
+    // 3. Right-Edge Tactical Scroll Rail + Tappable Page Buttons
+    if (hasPaging) {
+        const int railX = cardX + cardW + 4;
+        const int btnH = 22;
 
-    tft.setTextSize(FM);
-    for (int k = 1; k <= neighbors; k++) {
-        int idx = (index + k) % menuSize;
-        int itemCenterY = middle + k * rowPitch;
-        int y = itemCenterY - neighborTextH / 2;
-        tft.setTextColor(options[idx].enabled ? bruceConfig.secColor : TFT_DARKGREY);
-        tft.fillRect(
-            BORDER_OFFSET_FROM_SCREEN_EDGE + 1,
-            itemCenterY - rowClearH / 2,
-            tftWidth - 2 * (BORDER_OFFSET_FROM_SCREEN_EDGE + 1),
-            rowClearH,
-            bruceConfig.bgColor
-        );
-        tft.drawCentreString(options[idx].label, tftWidth / 2, y, SMOOTH_FONT);
-    }
+        // Up button
+        tft.fillRoundRect(railX, listTop, railW, btnH, 3, kHeaderBg);
+        tft.drawRoundRect(railX, listTop, railW, btnH, 3, sec);
+        tft.setTextSize(FP);
+        tft.setTextColor(pri, kHeaderBg);
+        tft.drawCentreString("^", railX + railW / 2, listTop + (btnH - 8) / 2, 1);
 
-    tft.fillRect(
-        tftWidth - BORDER_OFFSET_FROM_SCREEN_EDGE,
-        0,
-        BORDER_OFFSET_FROM_SCREEN_EDGE,
-        tftHeight,
-        bruceConfig.bgColor
-    );
-    tft.fillRect(
-        tftWidth - BORDER_OFFSET_FROM_SCREEN_EDGE,
-        index * tftHeight / menuSize,
-        BORDER_OFFSET_FROM_SCREEN_EDGE,
-        tftHeight / menuSize,
-        bruceConfig.priColor
-    );
+        // Down button
+        const int dnY = listBottom - btnH;
+        tft.fillRoundRect(railX, dnY, railW, btnH, 3, kHeaderBg);
+        tft.drawRoundRect(railX, dnY, railW, btnH, 3, sec);
+        tft.drawCentreString("v", railX + railW / 2, dnY + (btnH - 8) / 2, 1);
+
+        // Proportional scroll thumb between up/down buttons
+        const int trackY = listTop + btnH + 3;
+        const int trackH = dnY - 3 - trackY;
+        if (trackH > 10) {
+            tft.fillRoundRect(railX + 5, trackY, 6, trackH, 2, kRailTrack);
+            const int totalPages = (menuSize + maxRows - 1) / maxRows;
+            int thumbH = trackH / totalPages;
+            if (thumbH < 12) thumbH = 12;
+            const int thumbY = (totalPages > 1)
+                                   ? (trackY + (page * (trackH - thumbH)) / (totalPages - 1))
+                                   : trackY;
+            tft.fillRoundRect(railX + 4, thumbY, 8, thumbH, 2, pri);
+        }
 
 #if defined(HAS_TOUCH)
-    tft.setTextColor(getColorVariation(bruceConfig.priColor), bruceConfig.bgColor);
-    // Top-right, matching the "[ x ]" loopOptions()/drawOptions() draw for regular lists, and matching
-    // where touchHeatMap() (utils.cpp) now maps the EscPress zone.
+        s_pageUpVisible = true;
+        s_pageUpX = railX - 2;
+        s_pageUpY = listTop;
+        s_pageUpW = railW + 4;
+        s_pageUpH = btnH + 4;
+        s_pageUpTargetIndex = (pageStart > 0) ? (pageStart - 1) : (menuSize - 1);
+
+        s_pageDownVisible = true;
+        s_pageDownX = railX - 2;
+        s_pageDownY = dnY - 4;
+        s_pageDownW = railW + 4;
+        s_pageDownH = btnH + 4;
+        s_pageDownTargetIndex = (pageEnd < menuSize) ? pageEnd : 0;
+#endif
+    }
+
+#if defined(HAS_TOUCH)
+    // Top-right [ x ] button (matches loopOptions() showEscButton hitbox)
+    tft.setTextColor(pri, bg);
+    tft.setTextSize(FM);
     int escW = 5 * LW * FM + 4;
     tft.drawString(
         "[ x ]", tftWidth - BORDER_OFFSET_FROM_SCREEN_EDGE - 2 - escW, BORDER_OFFSET_FROM_SCREEN_EDGE + 2, 1

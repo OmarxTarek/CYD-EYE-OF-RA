@@ -80,6 +80,8 @@ TaskHandle_t snifferWriterHandle = nullptr;
 StaticSemaphore_t fileMutexBuffer;
 SemaphoreHandle_t handshakeMutex = nullptr;
 StaticSemaphore_t handshakeMutexBuffer;
+SemaphoreHandle_t beaconMutex = nullptr;
+StaticSemaphore_t beaconMutexBuffer;
 std::set<BeaconList> registeredBeacons;
 std::set<String> SavedHS; // Saves the MAC of beacon HS detected in the session
 String filename = "/BrucePCAP/" + (String)FILENAME + ".pcap";
@@ -88,7 +90,7 @@ int deauthFileIndex = 0;
 int rawFileIndex = 0;
 std::map<uint64_t, String> beaconSsidCache;
 const size_t MAX_CAPTURE_SSID_LEN = 32;
-const size_t SNIFFER_QUEUE_DEPTH = 48;
+const size_t SNIFFER_QUEUE_DEPTH = 24;
 std::set<uint64_t> handshakeReadyBssids;
 portMUX_TYPE handshakeReadyMux = portMUX_INITIALIZER_UNLOCKED;
 std::set<uint64_t> handshakeBeaconLogged;
@@ -121,7 +123,7 @@ constexpr size_t BEACON_BUF_SIZE = 512;
 // bounds the cache to ~36 KB even in very dense environments (hundreds of
 // networks). Stale entries are also pruned by time in cleanupStaleBeacons();
 // this cap only guards against bursts of many simultaneously-active APs.
-constexpr size_t MAX_BEACON_CACHE = 64;
+constexpr size_t MAX_BEACON_CACHE = 24;
 struct BeaconFrame {
     uint8_t data[BEACON_BUF_SIZE] = {0};
     uint16_t len = 0;
@@ -395,15 +397,24 @@ void saveHandshake(const wifi_promiscuous_pkt_t *packet, bool beacon, FS &Fs, co
             writeHeader(f);
             // Write the last-seen beacon for this AP first, so the SSID is
             // available to the cracker before it stops reading at M2+M3.
-            auto beaconIt = beaconRawCache.find(apKey);
-            if (beaconIt != beaconRawCache.end() && beaconIt->second.len > 0) {
+            BeaconFrame beaconCopy;
+            bool hasBeaconCopy = false;
+            if (!beaconMutex || xSemaphoreTake(beaconMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+                auto beaconIt = beaconRawCache.find(apKey);
+                if (beaconIt != beaconRawCache.end() && beaconIt->second.len > 0) {
+                    beaconCopy = beaconIt->second;
+                    hasBeaconCopy = true;
+                }
+                if (beaconMutex) { xSemaphoreGive(beaconMutex); }
+            }
+            if (hasBeaconCopy) {
                 pcaprec_hdr_t bhdr;
-                bhdr.ts_sec = beaconIt->second.timestamp_sec;
-                bhdr.ts_usec = beaconIt->second.timestamp_usec;
-                bhdr.incl_len = beaconIt->second.len;
-                bhdr.orig_len = beaconIt->second.len;
+                bhdr.ts_sec = beaconCopy.timestamp_sec;
+                bhdr.ts_usec = beaconCopy.timestamp_usec;
+                bhdr.incl_len = beaconCopy.len;
+                bhdr.orig_len = beaconCopy.len;
                 f.write((const byte *)&bhdr, sizeof(pcaprec_hdr_t));
-                f.write(beaconIt->second.data, beaconIt->second.len);
+                f.write(beaconCopy.data, beaconCopy.len);
                 registerHandshakeBeacon(apKey);
             }
         }
@@ -647,11 +658,14 @@ static FrameInfo analyzeFrame(wifi_promiscuous_pkt_t *pkt) {
         }
     }
 
-    info.ssid = resolveSsidForFrame(info, pkt);
-    if (info.isBeacon) {
-        registerBeacon(info.apAddr);
-        // UPDATE last-seen timestamp for this beacon
-        beaconLastSeen[info.apKey] = (uint32_t)millis();
+    if (!beaconMutex || xSemaphoreTake(beaconMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+        info.ssid = resolveSsidForFrame(info, pkt);
+        if (info.isBeacon) {
+            registerBeacon(info.apAddr);
+            // UPDATE last-seen timestamp for this beacon
+            beaconLastSeen[info.apKey] = (uint32_t)millis();
+        }
+        if (beaconMutex) { xSemaphoreGive(beaconMutex); }
     }
 
     return info;
@@ -698,6 +712,8 @@ static String extractSsid(const wifi_promiscuous_pkt_t *packet) {
 
 static wifi_promiscuous_pkt_t *duplicatePacket(const wifi_promiscuous_pkt_t *pkt, uint16_t length) {
     size_t total = sizeof(wifi_pkt_rx_ctrl_t) + length;
+    // Guard against heap exhaustion on no-PSRAM ESP32 boards
+    if (esp_get_free_heap_size() < total + 24576) { return nullptr; }
     uint8_t *buffer = (uint8_t *)heap_caps_malloc(total, MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM);
     if (!buffer) { buffer = (uint8_t *)heap_caps_malloc(total, MALLOC_CAP_8BIT); }
     if (!buffer) { buffer = (uint8_t *)malloc(total); }
@@ -784,6 +800,7 @@ static String currentModeString() {
 static bool ensureSnifferBackend() {
     if (!fileMutex) { fileMutex = xSemaphoreCreateMutexStatic(&fileMutexBuffer); }
     if (!handshakeMutex) { handshakeMutex = xSemaphoreCreateMutexStatic(&handshakeMutexBuffer); }
+    if (!beaconMutex) { beaconMutex = xSemaphoreCreateMutexStatic(&beaconMutexBuffer); }
     if (!snifferQueue) { snifferQueue = xQueueCreate(SNIFFER_QUEUE_DEPTH, sizeof(SnifferQueueItem)); }
     if (!snifferQueue) { return false; }
     if (!snifferWriterHandle) {
@@ -1000,12 +1017,8 @@ void sniffer(void *buf, wifi_promiscuous_pkt_type_t type) {
     // which would collide different APs into the same handshake pcap.
     copySsidToBuffer(frameInfo.ssid, item.ssid, sizeof(item.ssid));
 
-    BaseType_t taskWoken = pdFALSE;
-    if (xQueueSendFromISR(snifferQueue, &item, &taskWoken) != pdTRUE) {
-        releasePacketCopy(copy);
-    } else if (taskWoken) {
-        portYIELD_FROM_ISR();
-    }
+    // Promiscuous RX callback runs in the Wi-Fi driver task (not an ISR)
+    if (xQueueSend(snifferQueue, &item, 0) != pdTRUE) { releasePacketCopy(copy); }
 }
 
 // esp_err_t event_handler(void *ctx, system_event_t *event){ return ESP_OK; }
@@ -1046,6 +1059,7 @@ void openFile(FS &Fs) {
 // --- New helper implementations ---
 
 static void cleanupStaleBeacons() {
+    if (beaconMutex && xSemaphoreTake(beaconMutex, pdMS_TO_TICKS(50)) != pdTRUE) { return; }
     unsigned long now = millis();
     std::vector<BeaconList> toRemove;
     for (auto it = registeredBeacons.begin(); it != registeredBeacons.end(); ++it) {
@@ -1069,9 +1083,11 @@ static void cleanupStaleBeacons() {
         beaconLastSeen.erase(key);
         beaconRawCache.erase(key);
     }
+    if (beaconMutex) { xSemaphoreGive(beaconMutex); }
 }
 
 static size_t countActiveBeaconsOnChannel(uint8_t channel) {
+    if (beaconMutex && xSemaphoreTake(beaconMutex, pdMS_TO_TICKS(20)) != pdTRUE) { return 0; }
     unsigned long now = millis();
     size_t cnt = 0;
     for (const auto &b : registeredBeacons) {
@@ -1080,11 +1096,13 @@ static size_t countActiveBeaconsOnChannel(uint8_t channel) {
         auto it = beaconLastSeen.find(key);
         if (it != beaconLastSeen.end() && (now - (unsigned long)it->second) <= BEACON_TIMEOUT_MS) { ++cnt; }
     }
+    if (beaconMutex) { xSemaphoreGive(beaconMutex); }
     return cnt;
 }
 
 static std::vector<String> recentSsidsOnChannel(uint8_t channel, size_t maxItems) {
     std::vector<String> out;
+    if (beaconMutex && xSemaphoreTake(beaconMutex, pdMS_TO_TICKS(20)) != pdTRUE) { return out; }
     unsigned long now = millis();
     for (const auto &b : registeredBeacons) {
         if (b.channel != channel) continue;
@@ -1107,22 +1125,28 @@ static std::vector<String> recentSsidsOnChannel(uint8_t channel, size_t maxItems
             if (out.size() >= maxItems) break;
         }
     }
+    if (beaconMutex) { xSemaphoreGive(beaconMutex); }
     return out;
 }
 
 static void sendDeauthNow() {
     bool deauth_sent = false;
-    if (registeredBeacons.size() > 40) registeredBeacons.clear();
-    Serial.println("<<---- Sending deauth packets ---->>");
-    for (const auto &registeredBeacon : registeredBeacons) {
-        if (registeredBeacon.channel == all_wifi_channels[ch]) {
-            memcpy(&ap_record.bssid, registeredBeacon.MAC, 6);
-            wsl_bypasser_send_raw_frame(&ap_record, registeredBeacon.channel);
-            send_raw_frame(deauth_frame, 26);
-            deauth_sent = true;
-            deauth_counter++;
-            vTaskDelay(pdMS_TO_TICKS(2));
+    std::vector<BeaconList> targets;
+    if (!beaconMutex || xSemaphoreTake(beaconMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        if (registeredBeacons.size() > 40) registeredBeacons.clear();
+        for (const auto &registeredBeacon : registeredBeacons) {
+            if (registeredBeacon.channel == all_wifi_channels[ch]) { targets.push_back(registeredBeacon); }
         }
+        if (beaconMutex) { xSemaphoreGive(beaconMutex); }
+    }
+    Serial.println("<<---- Sending deauth packets ---->>");
+    for (const auto &registeredBeacon : targets) {
+        memcpy(&ap_record.bssid, registeredBeacon.MAC, 6);
+        wsl_bypasser_send_raw_frame(&ap_record, registeredBeacon.channel);
+        send_raw_frame(deauth_frame, 26);
+        deauth_sent = true;
+        deauth_counter++;
+        vTaskDelay(pdMS_TO_TICKS(2));
     }
     if (deauth_sent) {
         tft.setTextSize(FP);
@@ -1174,36 +1198,55 @@ void sniffer_setup() {
     tft.println("Sniffing Started");
 
     sniffer_reset_handshake_cache(); // Need to clear to restart HS count
-    registeredBeacons.clear();
-    beaconSsidCache.clear();
-    beaconLastSeen.clear(); // ensure starts empty
-    beaconRawCache.clear();
+    if (!beaconMutex || xSemaphoreTake(beaconMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        registeredBeacons.clear();
+        beaconSsidCache.clear();
+        beaconLastSeen.clear(); // ensure starts empty
+        beaconRawCache.clear();
+        if (beaconMutex) { xSemaphoreGive(beaconMutex); }
+    }
+    ch = 0;
+    deauth_counter = 0;
+    beacon_frames = 0;
 
-    /* setup wifi */
+    /* setup wifi safely (works on repeated runs and ESP-IDF 5.5) */
     ensureWifiPlatform();
     nvs_flash_init();
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+    esp_wifi_set_promiscuous(false);
+    esp_wifi_set_promiscuous_rx_cb(nullptr);
+    esp_wifi_stop();
 
-    wifi_config_t wifi_config;
-    strlcpy((char *)wifi_config.ap.ssid, "BruceSniffer", sizeof(wifi_config.ap.ssid));
-    strlcpy((char *)wifi_config.ap.password, "brucenet", sizeof(wifi_config.ap.password));
-    wifi_config.ap.ssid_len = strlen("BruceSniffer");
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    esp_err_t initErr = esp_wifi_init(&cfg);
+    if (initErr != ESP_OK && initErr != ESP_ERR_WIFI_INIT_STATE) {
+        displayError("WiFi init err " + String((int)initErr), true);
+        return;
+    }
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+
+    wifi_config_t wifi_config = {};
+    strlcpy((char *)wifi_config.ap.ssid, "EyeOfRaSniff", sizeof(wifi_config.ap.ssid));
+    strlcpy((char *)wifi_config.ap.password, "eyeofra0", sizeof(wifi_config.ap.password));
+    wifi_config.ap.ssid_len = strlen("EyeOfRaSniff");
     wifi_config.ap.channel = 1;                   // Channel
     wifi_config.ap.authmode = WIFI_AUTH_WPA2_PSK; // auth mode
-    wifi_config.ap.ssid_hidden = 1;               // 1 to hidden SSID, 0 to visivle
+    wifi_config.ap.ssid_hidden = 1;               // 1 to hidden SSID, 0 to visible
     wifi_config.ap.max_connection = 2;            // Max connections
     wifi_config.ap.beacon_interval = 100;         // beacon interval in ms
 
-    // Configura o modo AP
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_config));
-    ESP_ERROR_CHECK(esp_wifi_start());
-    esp_wifi_set_promiscuous(true);
+    if (esp_wifi_set_mode(WIFI_MODE_AP) != ESP_OK ||
+        esp_wifi_set_config(WIFI_IF_AP, &wifi_config) != ESP_OK || esp_wifi_start() != ESP_OK) {
+        // Fallback to STA mode if AP config is rejected
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        if (esp_wifi_start() != ESP_OK) {
+            displayError("WiFi start failed", true);
+            return;
+        }
+    }
+    esp_wifi_set_ps(WIFI_PS_NONE);
     esp_wifi_set_promiscuous_rx_cb(sniffer);
-    wifi_second_chan_t secondCh = (wifi_second_chan_t)NULL;
-    esp_wifi_set_channel(all_wifi_channels[ch], secondCh);
+    esp_wifi_set_promiscuous(true);
+    esp_wifi_set_channel(all_wifi_channels[ch], WIFI_SECOND_CHAN_NONE);
 
     Serial.println("Sniffer started!");
     vTaskDelay(1000 / portTICK_RATE_MS);
@@ -1243,16 +1286,10 @@ void sniffer_setup() {
 
         /* Channel Hopping */
         if (check(NextPress)) {
-            esp_wifi_set_promiscuous(false);
-            esp_wifi_set_promiscuous_rx_cb(nullptr);
             ch++; // increase channel
             if (ch >= sizeof(all_wifi_channels)) ch = 0;
-            wifi_second_chan_t secondCh = (wifi_second_chan_t)NULL;
-            esp_wifi_set_channel(all_wifi_channels[ch], secondCh);
+            esp_wifi_set_channel(all_wifi_channels[ch], WIFI_SECOND_CHAN_NONE);
             redraw = true;
-            vTaskDelay(50 / portTICK_RATE_MS);
-            esp_wifi_set_promiscuous(true);
-            esp_wifi_set_promiscuous_rx_cb(sniffer);
         }
 
         if (PrevPress) {
@@ -1280,17 +1317,10 @@ void sniffer_setup() {
             }
 #endif
             check(PrevPress);
-            esp_wifi_set_promiscuous(false);
-            esp_wifi_set_promiscuous_rx_cb(nullptr);
-
             if (ch == 0) ch = sizeof(all_wifi_channels) - 1;
             else ch--; // decrease channel
-            wifi_second_chan_t secondCh = (wifi_second_chan_t)NULL;
-            esp_wifi_set_channel(all_wifi_channels[ch], secondCh);
+            esp_wifi_set_channel(all_wifi_channels[ch], WIFI_SECOND_CHAN_NONE);
             redraw = true;
-            vTaskDelay(50 / portTICK_PERIOD_MS);
-            esp_wifi_set_promiscuous(true);
-            esp_wifi_set_promiscuous_rx_cb(sniffer);
         }
 
 #if defined(HAS_KEYBOARD) || defined(T_EMBED)
@@ -1341,9 +1371,13 @@ void sniffer_setup() {
                      num_HS = 0;
                      start_time = millis();
                      beacon_frames = 0;
-                     registeredBeacons.clear();
-                     beaconSsidCache.clear();
-                     beaconRawCache.clear();
+                     if (!beaconMutex || xSemaphoreTake(beaconMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+                         registeredBeacons.clear();
+                         beaconSsidCache.clear();
+                         beaconLastSeen.clear();
+                         beaconRawCache.clear();
+                         if (beaconMutex) { xSemaphoreGive(beaconMutex); }
+                     }
                      sniffer_reset_handshake_cache();
                      deauth_tmp = millis();
                  }                                                                                        },
@@ -1459,7 +1493,7 @@ void sniffer_setup() {
             redraw = true;
             lastRedraw = millis();
         }
-        vTaskDelay(100 / portTICK_PERIOD_MS);
+        vTaskDelay(20 / portTICK_PERIOD_MS);
     }
 Exit:
     esp_wifi_set_promiscuous(false);

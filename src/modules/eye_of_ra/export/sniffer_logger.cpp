@@ -44,7 +44,7 @@ bool ensureDir(const char *path) {
 } // namespace
 
 bool ensureCaptureDirs() {
-    if (!sdcardMounted) { return false; }
+    if (!sdcardMounted && !setupSdCard()) { return false; }
     if (!ensureDir(kRootDir)) { return false; }
     if (!ensureDir(kCapturesDir)) { return false; }
     if (!ensureDir(kReportsDir)) { return false; }
@@ -53,7 +53,6 @@ bool ensureCaptureDirs() {
 
 bool logSnifferCaptureToSd(const SnifferLogEntry &entry, String &outJsonPath) {
     outJsonPath = "";
-    if (!sdcardMounted) { return false; }
     if (!ensureCaptureDirs()) { return false; }
 
     const char *suiteStr = cipherSuiteToString(entry.suite);

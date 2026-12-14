@@ -840,7 +840,7 @@ void BruceConfig::setMainMenuStyle(int value) {
 }
 
 void BruceConfig::validateMainMenuStyle() {
-    if (mainMenuStyle < MAIN_MENU_CAROUSEL || mainMenuStyle > MAIN_MENU_GRID)
+    if (mainMenuStyle < MAIN_MENU_CAROUSEL || mainMenuStyle > MAIN_MENU_SPLIT_DECK)
         mainMenuStyle = MAIN_MENU_GRID;
 }
 

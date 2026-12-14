@@ -77,10 +77,13 @@ bool EyeRaTransceiver::start(uint8_t channel) {
 
     WiFi.mode(WIFI_STA);
     WiFi.disconnect(false, false);
-    delay(20);
+    delay(40);
+    (void)esp_wifi_set_ps(WIFI_PS_NONE);
 
-    (void)esp_wifi_set_promiscuous(false);
+    // On ESP-IDF 5.x, temporarily enable promiscuous mode so channel pinning sticks reliably.
+    (void)esp_wifi_set_promiscuous(true);
     (void)esp_wifi_set_channel(_channel, WIFI_SECOND_CHAN_NONE);
+    (void)esp_wifi_set_promiscuous(false);
 
     memset(_localMac, 0, sizeof(_localMac));
     if (esp_read_mac(_localMac, ESP_MAC_WIFI_STA) == ESP_OK) {
