@@ -2,7 +2,10 @@
 #include "../wifi/sniffer.h"
 #include "../wifi/wifi_atks.h"
 #include "core/mykeyboard.h"
+#include "core/radio_mem.h"
+#include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
+#include "modules/ble/ble_common.h"
 #include "esp_err.h"
 #include "spam.h"
 #include "ui.h"
@@ -319,6 +322,16 @@ static void advertisePhase(BruceState &s) {
 // ---------------------------------------------------------------------------
 void brucegotchi_start() {
     set_pwnagotchi_exit(false);
+    cleanlyStopWebUiForWiFiFeature();
+    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
+        stopBLEStack();
+        vTaskDelay(pdMS_TO_TICKS(80));
+    }
+    wifiDisconnect();
+    if (!radioHasMemForWifi()) {
+        displayError("Low RAM: free BLE/SD first", true);
+        return;
+    }
 
     tft.fillScreen(bruceConfig.bgColor);
     num_HS = 0;

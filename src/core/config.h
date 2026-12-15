@@ -103,7 +103,7 @@ public:
     int eyeOfRaUiVersion = 2;
     String boardTag = "";
     int badUSBBLEKeyboardLayout = 0;
-    uint16_t badUSBBLEKeyDelay = 10;
+    uint16_t badUSBBLEKeyDelay = 50;
     bool badUSBBLEShowOutput = true;
 
     std::vector<String> disabledMenus = {};

@@ -6,9 +6,11 @@
 #include "core/ram_profile.h"
 #include "core/settings.h"
 #include "core/utils.h"
+#include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_mac.h"
 #include "esp_wifi.h"
 #include "modules/ble/ble_common.h"
+#include <Network.h>
 #include <array>
 #include <esp_event.h>
 #include <esp_netif.h>
@@ -18,6 +20,29 @@ static TaskHandle_t timezoneTaskHandle = NULL;
 static bool wifiTransitioning = false;
 
 esp_err_t wifiRawTx(wifi_interface_t ifx, const void *frame, int len, uint8_t retries) {
+    if (frame == nullptr || len <= 0) { return ESP_ERR_INVALID_ARG; }
+
+    // Guard against calling esp_wifi_80211_tx when Wi-Fi is not initialized/started or on an
+    // inactive interface (critical because patch.py weakens ieee80211_raw_frame_sanity_check).
+    wifi_mode_t activeMode = WIFI_MODE_NULL;
+    const esp_err_t modeErr = esp_wifi_get_mode(&activeMode);
+    if (modeErr != ESP_OK || activeMode == WIFI_MODE_NULL) {
+        return (modeErr != ESP_OK) ? modeErr : ESP_ERR_WIFI_NOT_INIT;
+    }
+    if (ifx == WIFI_IF_AP && (activeMode & WIFI_MODE_AP) == 0) {
+        if ((activeMode & WIFI_MODE_STA) != 0) {
+            ifx = WIFI_IF_STA;
+        } else {
+            return ESP_ERR_WIFI_IF;
+        }
+    } else if (ifx == WIFI_IF_STA && (activeMode & WIFI_MODE_STA) == 0) {
+        if ((activeMode & WIFI_MODE_AP) != 0) {
+            ifx = WIFI_IF_AP;
+        } else {
+            return ESP_ERR_WIFI_IF;
+        }
+    }
+
     esp_err_t err = esp_wifi_80211_tx(ifx, frame, len, false);
     for (uint8_t i = 0; err == ESP_ERR_NO_MEM && i < retries; i++) {
         vTaskDelay(1); // let the driver drain TX buffers and retry
@@ -27,29 +52,9 @@ esp_err_t wifiRawTx(wifi_interface_t ifx, const void *frame, int len, uint8_t re
 }
 
 void ensureWifiPlatform() {
-    static bool netifInitialized = false;
-    static bool eventLoopCreated = false;
-    static portMUX_TYPE platformMux = portMUX_INITIALIZER_UNLOCKED;
-
-    portENTER_CRITICAL(&platformMux);
-    bool needNetif = !netifInitialized;
-    bool needLoop = !eventLoopCreated;
-    portEXIT_CRITICAL(&platformMux);
-
-    if (needNetif) {
-        ESP_ERROR_CHECK(esp_netif_init());
-        portENTER_CRITICAL(&platformMux);
-        netifInitialized = true;
-        portEXIT_CRITICAL(&platformMux);
-    }
-
-    if (needLoop) {
-        esp_err_t err = esp_event_loop_create_default();
-        if (err != ESP_ERR_INVALID_STATE) { ESP_ERROR_CHECK(err); }
-        portENTER_CRITICAL(&platformMux);
-        eventLoopCreated = true;
-        portEXIT_CRITICAL(&platformMux);
-    }
+    // Use Arduino-ESP32 3.3.x NetworkManager::begin() so raw esp_wifi_* modules and
+    // Arduino WiFi.* share the exact same netif, default event loop, and event task state.
+    (void)Network.begin();
 }
 
 bool _wifiConnect(const String &ssid, int encryption, int32_t channel, const uint8_t *bssid) {
@@ -150,21 +155,30 @@ bool _setupAP() {
 void wifiDisconnect() {
     wifiTransitioning = true;
 
+    // Always disarm promiscuous mode first so no RX callback runs mid-teardown.
+    (void)esp_wifi_set_promiscuous(false);
+    (void)esp_wifi_set_promiscuous_rx_cb(nullptr);
+
     wifi_mode_t mode = WiFi.getMode();
-    if (mode & WIFI_MODE_AP) {
-        WiFi.softAPdisconnect();
-        vTaskDelay(10 / portTICK_PERIOD_MS);
-    }
-    if (mode & WIFI_MODE_STA) {
-        WiFi.disconnect(false, true);
-        vTaskDelay(10 / portTICK_PERIOD_MS);
-    }
-#ifndef CONFIG_IDF_TARGET_ESP32P4
     if (mode != WIFI_MODE_NULL) {
+        if (mode & WIFI_MODE_STA) {
+            WiFi.disconnect(false, true);
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+#ifndef CONFIG_IDF_TARGET_ESP32P4
+        // Force ESP-IDF mode to APSTA right before WiFi.mode(WIFI_OFF) so Arduino-ESP32 3.3.x
+        // calls BOTH WiFi.STA.onDisable() and WiFi.AP.onDisable(), preventing dangling _esp_netif
+        // pointers even if a raw esp_wifi_set_mode() call mutated the mode earlier.
+        (void)esp_wifi_set_mode(WIFI_MODE_APSTA);
         WiFi.mode(WIFI_OFF);
-        vTaskDelay(10 / portTICK_PERIOD_MS);
-    }
+        vTaskDelay(pdMS_TO_TICKS(20));
 #endif
+    }
+
+    // Also stop + deinit raw ESP-IDF Wi-Fi when initialized directly outside Arduino WiFi
+    // (where WiFi.getMode() returned WIFI_MODE_NULL). Safe no-op if already deinitialized.
+    (void)esp_wifi_stop();
+    (void)esp_wifi_deinit();
 
     wifiConnected = false;
     wifiTransitioning = false;
@@ -172,6 +186,8 @@ void wifiDisconnect() {
 
 bool wifiConnectMenu(wifi_mode_t mode) {
     if (WiFi.isConnected()) return false; // safeguard
+
+    cleanlyStopWebUiForWiFiFeature();
 
     if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
         stopBLEStack();
@@ -185,9 +201,24 @@ bool wifiConnectMenu(wifi_mode_t mode) {
         return false;
     }
 
+    // Ensure any lingering raw esp_wifi driver state is reset so WiFi.mode() starts cleanly.
+    if (WiFi.getMode() == WIFI_MODE_NULL) {
+        (void)esp_wifi_set_promiscuous(false);
+        (void)esp_wifi_set_promiscuous_rx_cb(nullptr);
+        (void)esp_wifi_stop();
+        (void)esp_wifi_deinit();
+    }
+
     switch (mode) {
         case WIFI_AP: // access point
-            WiFi.mode(WIFI_AP);
+            if (!radioHasMemForWifi()) {
+                displayError("Low RAM: free BLE/SD first", true);
+                return false;
+            }
+            if (!WiFi.mode(WIFI_AP)) {
+                displayError("Failed to start WiFi AP", true);
+                return false;
+            }
             return _setupAP();
             break;
 
@@ -197,7 +228,10 @@ bool wifiConnectMenu(wifi_mode_t mode) {
                 displayError("Low RAM: free BLE/SD first", true);
                 return false;
             }
-            WiFi.mode(WIFI_MODE_STA);
+            if (!WiFi.mode(WIFI_MODE_STA)) {
+                displayError("Failed to start WiFi STA", true);
+                return false;
+            }
 
             // wifiMACMenu();
             applyConfiguredMAC();
@@ -286,8 +320,8 @@ bool wifiConnectMenu(wifi_mode_t mode) {
             break;
     }
 
-    if (returnToMenu) {
-        wifiDisconnect(); // Forced turning off the wifi module if exiting back to the menu
+    if (returnToMenu || !wifiConnected) {
+        wifiDisconnect(); // Free Wi-Fi DMA memory when exiting scan menu without connecting
         return false;
     }
     return wifiConnected;

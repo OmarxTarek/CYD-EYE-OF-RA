@@ -69,7 +69,7 @@
 // - Google FastPair for all other Android devices
 // ============================================================================
 
-static const char *SAMSUNG_MAC_OUIS[] = {
+static const char *const SAMSUNG_MAC_OUIS[] = {
     "00:02:78", "00:21:19", "00:26:37", "20:64:32", "38:AA:3C", "50:CC:F8",
     "5C:0A:5B", "5C:A3:9D", "78:D6:F0", "84:0B:2D", "90:18:7C", "98:0C:82",
     "A0:0B:BA", "A8:CA:B9", "B4:07:F9", "CC:3A:61", "DC:71:44", "FC:1F:19",
@@ -509,7 +509,10 @@ void ibeacon(const char *DeviceName, const char *BEACON_UUID, int ManufacturerId
 
     // FIX: Always init - if already init'd, it's a no-op
     // This handles the case where another module deinit'd the stack
-    BLEDevice::init(DeviceName);
+    if (!BLEDevice::init(DeviceName)) {
+        displayError("BLE init failed", true);
+        return;
+    }
     vTaskDelay(5 / portTICK_PERIOD_MS);
     esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, MAX_TX_POWER);
 
@@ -521,6 +524,11 @@ void ibeacon(const char *DeviceName, const char *BEACON_UUID, int ManufacturerId
     myBeacon.setProximityUUID(BLEUUID(BEACON_UUID));
 
     pAdvertising = BLEDevice::getAdvertising();
+    if (!pAdvertising) {
+        BLEDevice::deinit(true);
+        displayError("BLE advertising init failed", true);
+        return;
+    }
     BLEAdvertisementData advertisementData = BLEAdvertisementData();
     advertisementData.setFlags(0x1A);
     advertisementData.setManufacturerData(myBeacon.getData());
@@ -553,7 +561,7 @@ void ibeacon(const char *DeviceName, const char *BEACON_UUID, int ManufacturerId
     }
 
     // Deinit the BLE stack - self-contained module
-    BLEDevice::deinit();
+    BLEDevice::deinit(true);
     Serial.println("[iBeacon] BLE stack deinitialized");
 }
 
@@ -1561,15 +1569,20 @@ static bool bleSpamInitAdvertiser(
         state.mac_initialized = false;
     }
 
-    // FIX: Always init - if already init'd, it's a no-op
-    BLEDevice::init("");
+    if (!BLEDevice::init("")) {
+        displayError("BLE init failed", true);
+        return false;
+    }
     vTaskDelay(5 / portTICK_PERIOD_MS);
 
     pAdvertising = BLEDevice::getAdvertising();
-    if (pAdvertising) {
-        pAdvertising->setMinInterval(32);
-        pAdvertising->setMaxInterval(48);
+    if (!pAdvertising) {
+        BLEDevice::deinit(true);
+        displayError("BLE advertising init failed", true);
+        return false;
     }
+    pAdvertising->setMinInterval(32);
+    pAdvertising->setMaxInterval(48);
 
     bleSpamApplyTxPower(config.tx_power);
     state.applied_power = config.tx_power;
@@ -1604,10 +1617,12 @@ static void bleSpamDeinitAdvertiser() {
     // host (ble_hs_id_copy_addr -> ble_npl_mutex_pend), which requires the
     // host task/mutex still be alive. Calling it after deinit() pends on a
     // torn-down mutex and crashes (Load access fault seen on ESP32-C5).
-    NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_PUBLIC);
+    if (NimBLEDevice::isInitialized()) {
+        NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_PUBLIC);
+    }
 #endif
     // FIX: Always deinit - self-contained module
-    BLEDevice::deinit();
+    BLEDevice::deinit(true);
 }
 
 // CHANGED: replaces the old bleSpamRestartAdvertiserForMac which did a full deinit/init.

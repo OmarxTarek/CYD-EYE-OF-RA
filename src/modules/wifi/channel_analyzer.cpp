@@ -38,31 +38,35 @@ static void ca_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
 // Tolerant WiFi bring-up. Unlike the sniffer (ESP_ERROR_CHECK), we never abort:
 // if WiFi is already initialised/started we get ESP_ERR_WIFI_INIT_STATE (or
 // similar) and just carry on — promiscuous mode works regardless.
-static void ca_start_wifi() {
+static bool ca_start_wifi() {
+    // Tear down any active Arduino WiFi interfaces first so _esp_netif pointers never dangle.
+    if (!wifiConnected) { wifiDisconnect(); }
     ensureWifiPlatform();
     nvs_flash_init();
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     esp_err_t e = esp_wifi_init(&cfg);
-    if (e != ESP_OK && e != ESP_ERR_WIFI_INIT_STATE)
+    if (e != ESP_OK && e != ESP_ERR_WIFI_INIT_STATE) {
         Serial.printf("[ChAnalyzer] wifi_init: %s\n", esp_err_to_name(e));
+        return false;
+    }
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
     esp_wifi_set_mode(WIFI_MODE_STA);
     e = esp_wifi_start();
-    if (e != ESP_OK && e != ESP_ERR_WIFI_INIT_STATE)
+    if (e != ESP_OK && e != ESP_ERR_WIFI_INIT_STATE) {
         Serial.printf("[ChAnalyzer] wifi_start: %s\n", esp_err_to_name(e));
+        return false;
+    }
     esp_wifi_disconnect(); // drop any STA association so channel hopping isn't locked to one channel
-    esp_wifi_set_promiscuous(true);
     // Capture every frame type so the airtime estimate reflects real load.
     wifi_promiscuous_filter_t filt = {};
     filt.filter_mask = WIFI_PROMIS_FILTER_MASK_ALL;
     esp_wifi_set_promiscuous_filter(&filt);
     esp_wifi_set_promiscuous_rx_cb(ca_rx_cb);
+    esp_wifi_set_promiscuous(true);
+    return true;
 }
 
 static void ca_stop_wifi() {
-    esp_wifi_set_promiscuous(false);
-    esp_wifi_set_promiscuous_rx_cb(NULL);
-    esp_wifi_stop();
     wifiDisconnect();
     vTaskDelay(1 / portTICK_RATE_MS);
 }
@@ -89,13 +93,18 @@ void channel_analyzer_setup() {
     uint16_t dwell = 350; // ms per channel, adjustable with Up/Down or Next/Prev
     int idx = 0;
 
-    WifiSpectrumView view;
-    if (!view.begin("Channel Analyzer")) {
-        displayError("Out of memory", true);
+    // Bring Wi-Fi up BEFORE allocating the waterfall buffer so esp_wifi_init gets the largest DMA block.
+    if (!ca_start_wifi()) {
+        displayError("WiFi init failed", true);
         return;
     }
 
-    ca_start_wifi();
+    WifiSpectrumView view;
+    if (!view.begin("Channel Analyzer")) {
+        ca_stop_wifi();
+        displayError("Out of memory", true);
+        return;
+    }
     view.commit(load, CA_CHANNELS[0]);
     view.status("CH" + String(CA_CHANNELS[0]) + " scanning...");
 

@@ -140,7 +140,6 @@ void promiscuousRxCallback(void *buf, wifi_promiscuous_pkt_type_t type) {
 void stopPromiscuousRadio() {
     (void)esp_wifi_set_promiscuous(false);
     (void)esp_wifi_set_promiscuous_rx_cb(nullptr);
-    (void)esp_wifi_stop();
     if (gSniffQueue != nullptr) {
         vQueueDelete(gSniffQueue);
         gSniffQueue = nullptr;
@@ -149,8 +148,9 @@ void stopPromiscuousRadio() {
 }
 
 bool startPromiscuousRadio(uint8_t channel) {
-    // 1. Cleanly shut down WebUI/AsyncWebServer/AP first so netif teardown cannot panic lwIP
+    // 1. Cleanly shut down WebUI/AsyncWebServer/AP and any active Arduino WiFi interfaces first
     cleanlyStopWebUiForWiFiFeature();
+    if (!wifiConnected) { wifiDisconnect(); }
 
     if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
         stopBLEStack();

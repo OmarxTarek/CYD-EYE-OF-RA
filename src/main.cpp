@@ -24,6 +24,12 @@
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 #endif
 
+// Arduino-ESP32 3.3.x initArduino() releases BT_MODE_BLE controller DRAM at boot unless
+// bleInUse() returns true. NimBLE-Arduino 2.5.1 does not set _bleLibraryInUse, so without
+// this strong override every BLEDevice::init() / NimBLEDevice::init() fails controller init
+// while Classic BT memory is still freed for general heap.
+extern "C" bool bleInUse(void) { return true; }
+
 io_expander ioExpander;
 BruceConfig bruceConfig;
 BruceConfigPins bruceConfigPins;

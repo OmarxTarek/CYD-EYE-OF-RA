@@ -50,50 +50,52 @@ bool showHiddenNetworks = false;
 
 void WifiMenu::optionsMenu() {
     returnToMenu = false;
-    options.clear();
-    options.push_back({"3-CYD Crypto Link", eye_of_ra::runCryptoLinkMenu});
-    options.push_back({"Wi-Fi Survey (Lab)", eye_of_ra::runWifiSurveyLab});
+    std::vector<Option> menuOptions;
+    menuOptions.reserve(16);
+    menuOptions.push_back({"3-CYD Crypto Link", eye_of_ra::runCryptoLinkMenu});
+    menuOptions.push_back({"Wi-Fi Survey (Lab)", eye_of_ra::runWifiSurveyLab});
 #if !defined(EYE_OF_RA_LEAN_MENU)
-    options.push_back({"Passive AP Survey", passiveAPSurvey});
+    menuOptions.push_back({"Passive AP Survey", passiveAPSurvey});
 #endif
     // Note: WiFi features will cleanly stop WebUI automatically when they start
     // User can navigate menu normally even with WebUI active
     if (!WiFi.isConnected() && !WiFi.AP.started()) {
-        options.push_back({"Connect to Wifi", lambdaHelper(wifiConnectMenu, WIFI_STA)});
-        options.push_back({"Start WiFi AP", [=]() {
-             wifiConnectMenu(WIFI_AP);
-             displayInfo("pwd: " + bruceConfig.wifiAp.pwd, true);
+        menuOptions.push_back({"Connect to Wifi", lambdaHelper(wifiConnectMenu, WIFI_STA)});
+        menuOptions.push_back({"Start WiFi AP", [=]() {
+             if (wifiConnectMenu(WIFI_AP)) {
+                 displayInfo("pwd: " + bruceConfig.wifiAp.pwd, true);
+             }
          }});
     }
-    if (WiFi.getMode() != WIFI_MODE_NULL) { options.push_back({"Turn Off WiFi", wifiDisconnect}); }
+    if (WiFi.getMode() != WIFI_MODE_NULL) { menuOptions.push_back({"Turn Off WiFi", wifiDisconnect}); }
     if (WiFi.getMode() & WIFI_MODE_STA && WiFi.isConnected()) {
-        options.push_back({"AP info", displayAPInfo});
+        menuOptions.push_back({"AP info", displayAPInfo});
     }
-    options.push_back({"Wifi Atks", wifi_atk_menu});
-    options.push_back({"Evil Portal", [=]() {
+    menuOptions.push_back({"Wifi Atks", wifi_atk_menu});
+    menuOptions.push_back({"Evil Portal", [=]() {
                            // WebUI cleanup now handled automatically inside EvilPortal constructor
                            EvilPortal();
                        }});
-    options.push_back({"NetCut", [=]() { netcutMenu(); }});
-    // options.push_back({"ReverseShell", [=]()       { ReverseShell(); }});
+    menuOptions.push_back({"NetCut", [=]() { netcutMenu(); }});
+    // menuOptions.push_back({"ReverseShell", [=]()       { ReverseShell(); }});
 #ifndef LITE_VERSION
 #if !defined(EYE_OF_RA_LEAN_MENU)
-    options.push_back({"Listen TCP", listenTcpPort});
-    options.push_back({"Client TCP", clientTCP});
-    options.push_back({"SOCKS4 Proxy", []() { socks4Proxy(1080); }});
-    options.push_back({"TelNET", telnet_setup});
-    options.push_back({"SSH", lambdaHelper(ssh_setup, String(""))});
+    menuOptions.push_back({"Listen TCP", listenTcpPort});
+    menuOptions.push_back({"Client TCP", clientTCP});
+    menuOptions.push_back({"SOCKS4 Proxy", []() { socks4Proxy(1080); }});
+    menuOptions.push_back({"TelNET", telnet_setup});
+    menuOptions.push_back({"SSH", lambdaHelper(ssh_setup, String(""))});
 #endif
-    options.push_back({"Sniffer", sniffer_setup});
-    options.push_back({"Channel Analyzer", channel_analyzer_setup});
+    menuOptions.push_back({"Sniffer", sniffer_setup});
+    menuOptions.push_back({"Channel Analyzer", channel_analyzer_setup});
 #if defined(CONFIG_IDF_TARGET_ESP32C5)
-    options.push_back({"Dual Band Analyzer", dual_band_analyzer_setup});
+    menuOptions.push_back({"Dual Band Analyzer", dual_band_analyzer_setup});
 #endif
-    options.push_back({"Jam Detect", jam_detect_setup});
+    menuOptions.push_back({"Jam Detect", jam_detect_setup});
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(BRUCE_NO_SDR_JAMMER)
-    options.push_back({"SDR", sdr_menu});
+    menuOptions.push_back({"SDR", sdr_menu});
 #endif
-    options.push_back({"Scan Hosts", [=]() {
+    menuOptions.push_back({"Scan Hosts", [=]() {
                            bool doScan = true;
                            if (!WiFi.isConnected()) doScan = wifiConnectMenu();
 
@@ -108,29 +110,26 @@ void WifiMenu::optionsMenu() {
                            }
                        }});
 #if !defined(EYE_OF_RA_LEAN_MENU)
-    options.push_back({"Wireguard", wg_setup});
-    options.push_back({"Responder", responder});
+    menuOptions.push_back({"Wireguard", wg_setup});
+    menuOptions.push_back({"Responder", responder});
 #endif
 #if defined(EYE_OF_RA_LEAN_MENU)
-    options.push_back({"RaGotchi", brucegotchi_start});
+    menuOptions.push_back({"RaGotchi", brucegotchi_start});
 #else
-    options.push_back({"Brucegotchi", brucegotchi_start});
+    menuOptions.push_back({"Brucegotchi", brucegotchi_start});
 #endif
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
-    options.push_back({"WiFite", wifite_menu});
+    menuOptions.push_back({"WiFite", wifite_menu});
 #endif
 #if !defined(EYE_OF_RA_LEAN_MENU)
-    options.push_back({"WiFi Pass Recovery", wifi_recover_menu});
+    menuOptions.push_back({"WiFi Pass Recovery", wifi_recover_menu});
 #endif
 #endif
 
-    options.push_back({"Config", [this]() { configMenu(); }});
+    menuOptions.push_back({"Config", [this]() { configMenu(); }});
+    menuOptions.push_back({"Main Menu", [=]() { returnToMenu = true; }});
 
-    addOptionToMainMenu();
-
-    loopOptions(options, MENU_TYPE_SUBMENU, "WiFi");
-
-    options.clear();
+    loopOptions(menuOptions, MENU_TYPE_SUBMENU, "WiFi");
 }
 
 void WifiMenu::configMenu() {

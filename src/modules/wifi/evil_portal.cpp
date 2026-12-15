@@ -2,11 +2,13 @@
 #include "core/config.h"
 #include "core/display.h"
 #include "core/mykeyboard.h"
+#include "core/radio_mem.h"
 #include "core/sd_functions.h"
 #include "core/utils.h"
 #include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
 #include "esp_wifi.h"
+#include "modules/ble/ble_common.h"
 #include "wifi_atks.h"
 
 static DNSServer &sharedEvilPortalDnsServer() {
@@ -90,8 +92,10 @@ bool EvilPortal::setup() {
     loopOptions(options);
     if (returnToMenu) return false;
 
-    memcpy(deauth_frame, deauth_frame_default, sizeof(deauth_frame_default));
-    wsl_bypasser_send_raw_frame(&ap_record, _channel);
+    if (_deauth) {
+        memcpy(deauth_frame, deauth_frame_default, sizeof(deauth_frame_default));
+        wsl_bypasser_send_raw_frame(&ap_record, _channel);
+    }
 
     if (apName.isEmpty()) {
         if (bruceConfig.evilWifiNames.empty()) {
@@ -123,10 +127,20 @@ bool EvilPortal::setup() {
 }
 
 void EvilPortal::beginAP() {
+    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
+        stopBLEStack();
+        vTaskDelay(pdMS_TO_TICKS(80));
+    }
+    if (!radioHasMemForWifi()) {
+        displayError("Low RAM: free BLE/SD first", true);
+        returnToMenu = true;
+        return;
+    }
     if (!_backgroundMode) {
         drawMainBorderWithTitle("EVIL PORTAL");
         displayTextLine("Starting...");
     }
+    if (_channel < 1 || _channel > 13) { _channel = 6; }
     if (_verifyPwd) WiFi.mode(WIFI_MODE_APSTA);
     else WiFi.mode(WIFI_MODE_AP);
 

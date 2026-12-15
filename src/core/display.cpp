@@ -906,8 +906,13 @@ int loopOptions(
                 Serial.print("Forcely ");
             }
             if (chosen >= options.size() || !options[chosen].enabled) continue;
-            Serial.println("Selected: " + String(options[chosen].label));
-            options[chosen].operation();
+            // Copy label + callback out of `options` before invoking: many Bruce Wi-Fi/BLE
+            // handlers mutate/clear/shrink global `options` immediately, which would otherwise
+            // destroy `options[chosen].operation` mid-call (UAF under -flto).
+            String chosenLabel = options[chosen].label;
+            std::function<void()> chosenOp = options[chosen].operation;
+            Serial.println("Selected: " + chosenLabel);
+            if (chosenOp) { chosenOp(); }
             break;
         }
         // interpreter_start -> running the interpreter

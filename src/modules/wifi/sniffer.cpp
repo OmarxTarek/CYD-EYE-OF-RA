@@ -29,9 +29,11 @@
 #include "FS.h"
 #include "core/display.h"
 #include "core/mykeyboard.h"
+#include "core/radio_mem.h"
 #include "core/sd_functions.h"
 #include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
+#include "modules/ble/ble_common.h"
 #include <Arduino.h>
 #include <globals.h>
 #if defined(ESP32)
@@ -1159,8 +1161,17 @@ static void sendDeauthNow() {
 
 //===== SETUP =====//
 void sniffer_setup() {
-    // Stop WebUI before setting WiFi mode for sniffer
+    // Stop WebUI, BLE, and any active Arduino WiFi interfaces before setting WiFi mode for sniffer
     cleanlyStopWebUiForWiFiFeature();
+    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
+        stopBLEStack();
+        vTaskDelay(pdMS_TO_TICKS(80));
+    }
+    wifiDisconnect();
+    if (!radioHasMemForWifi()) {
+        displayError("Low RAM: free BLE/SD first", true);
+        return;
+    }
 
     FS *Fs;
     int redraw = true;
@@ -1497,9 +1508,7 @@ void sniffer_setup() {
     }
 Exit:
     esp_wifi_set_promiscuous(false);
-    esp_wifi_stop();
     esp_wifi_set_promiscuous_rx_cb(NULL);
-    // DO NOT call esp_wifi_deinit() here - let wifi_common.h handle it
     sniffer_wait_for_flush(1000);
     closeRawFile();
     closeDeauthFile();

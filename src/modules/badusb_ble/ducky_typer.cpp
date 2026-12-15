@@ -655,7 +655,11 @@ void ducky_startKb(HIDInterface *&hid, bool ble, int functionId) {
             // Check if BLE needs initialization
             if (!NimBLEDevice::isInitialized()) {
                 Serial.println("[ducky_startKb] Initializing BLE stack...");
-                NimBLEDevice::init(std::string(deviceName.c_str()));
+                if (!NimBLEDevice::init(std::string(deviceName.c_str()))) {
+                    displayError("BLE init failed", true);
+                    returnToMenu = true;
+                    return;
+                }
                 Serial.println("[ducky_startKb] BLE stack initialized");
                 delay(50);
             } else {
@@ -682,9 +686,9 @@ void ducky_startKb(HIDInterface *&hid, bool ble, int functionId) {
             const uint8_t *layout =
                 (const uint8_t *)pgm_read_ptr(&keyboardLayouts[bruceConfig.badUSBBLEKeyboardLayout]);
 
-            // Start the HID service
+            // Start the HID service (enforce >= 50 ms key delay over BLE to avoid dropped keystrokes)
             hid->begin(layout);
-            hid->setDelay(bruceConfig.badUSBBLEKeyDelay);
+            hid->setDelay(bruceConfig.badUSBBLEKeyDelay < 50 ? 50 : bruceConfig.badUSBBLEKeyDelay);
 
             // CRITICAL: Wait for HID service to be fully registered
             delay(200);
@@ -716,12 +720,13 @@ void ducky_startKb(HIDInterface *&hid, bool ble, int functionId) {
     }
 
     if (ble) {
+        const uint16_t bleKeyDelay = bruceConfig.badUSBBLEKeyDelay < 50 ? 50 : bruceConfig.badUSBBLEKeyDelay;
         if (hid->isConnected()) {
             Serial.println("BLE Already connected, updating settings");
             const uint8_t *layout =
                 (const uint8_t *)pgm_read_ptr(&keyboardLayouts[bruceConfig.badUSBBLEKeyboardLayout]);
             hid->setLayout(layout);
-            hid->setDelay(bruceConfig.badUSBBLEKeyDelay);
+            hid->setDelay(bleKeyDelay);
             return;
         }
 
@@ -729,7 +734,7 @@ void ducky_startKb(HIDInterface *&hid, bool ble, int functionId) {
         const uint8_t *layout =
             (const uint8_t *)pgm_read_ptr(&keyboardLayouts[bruceConfig.badUSBBLEKeyboardLayout]);
         hid->begin(layout);
-        hid->setDelay(bruceConfig.badUSBBLEKeyDelay);
+        hid->setDelay(bleKeyDelay);
     } else {
 #if defined(USB_as_HID)
         const uint8_t *layout =
@@ -757,7 +762,7 @@ void ducky_setup(HIDInterface *&hid, bool ble) {
     Serial.println("Ducky typer begin");
 
     if (ble && bruceConfig.badUSBBLEKeyDelay < 50) {
-        displayWarning("Key delay is below 50ms. You may experience issues with missing keys.", true);
+        bruceConfig.setBadUSBBLEKeyDelay(50);
     }
 
     tft.fillScreen(bruceConfig.bgColor);
@@ -793,7 +798,7 @@ void ducky_setup(HIDInterface *&hid, bool ble) {
             // Double cleanup before starting
             if (ble) safeCleanupDuckyBLE(hid);
             ducky_startKb(hid, ble, 2); // functionId 2 = BadUSB
-            if (returnToMenu) goto EXIT;
+            if (returnToMenu || hid == nullptr) goto EXIT;
             first_time = false;
             if (!ble) {
 #if !defined(USB_as_HID)
@@ -1055,7 +1060,7 @@ void ducky_keyboard(HIDInterface *&hid, bool ble) {
     // Double cleanup before starting
     if (ble) safeCleanupDuckyBLE(hid);
     ducky_startKb(hid, ble, 0); // functionId 0 = Keyboard
-    if (returnToMenu) return;
+    if (returnToMenu || hid == nullptr) return;
 
     if (ble) {
         displayTextLine("Waiting Victim");
@@ -1242,6 +1247,7 @@ void MediaCommands(HIDInterface *hid, bool ble) {
     // Double cleanup before starting
     safeCleanupDuckyBLE(hid);
     ducky_startKb(hid, true, 1); // functionId 1 = Media
+    if (returnToMenu || hid == nullptr) return;
 
     displayTextLine("Pairing...");
 
@@ -1445,6 +1451,7 @@ void PresenterMode(HIDInterface *&hid, bool ble) {
     // Double cleanup before starting
     if (ble) safeCleanupDuckyBLE(hid);
     ducky_startKb(hid, ble, 3); // functionId 3 = Presenter
+    if (returnToMenu || hid == nullptr) return;
 
     displayTextLine("Pairing...");
 

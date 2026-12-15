@@ -30,14 +30,10 @@ extern BLEScan *pBLEScan;
 extern int scanTime;
 
 void ble_test();
-#if 0
 #ifdef BOARD_HAS_PSRAM
 constexpr bool FORCE_RADIO_TEARDOWN_ON_SWITCH = false;
 #else
 constexpr bool FORCE_RADIO_TEARDOWN_ON_SWITCH = true;
-#endif
-#else
-constexpr bool FORCE_RADIO_TEARDOWN_ON_SWITCH = false;
 #endif
 
 bool ble_scan_setup();

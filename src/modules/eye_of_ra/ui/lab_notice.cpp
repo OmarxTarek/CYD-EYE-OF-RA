@@ -312,6 +312,7 @@ void runWifiSurveyLab() {
     WiFi.scanDelete();
 
     if (aps.empty()) {
+        if (!wifiConnected) { wifiDisconnect(); }
         showTelemetryScreen(
             "EYE OF RA // WIFI SURVEY",
             {{"APS :", "0 networks detected (0 TX)"}},
@@ -385,6 +386,7 @@ void runWifiSurveyLab() {
         const int sel = loopOptions(menuOpts, MENU_TYPE_SUBMENU, "Wi-Fi Survey (0 TX)", 0, false);
         if (sel < 0 || sel == (int)menuOpts.size() - 1) { break; }
     }
+    if (!wifiConnected) { wifiDisconnect(); }
 }
 
 void runSdStorageCheck() {
