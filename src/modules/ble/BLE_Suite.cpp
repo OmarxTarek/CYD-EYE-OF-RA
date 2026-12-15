@@ -308,7 +308,10 @@ bool BLEStateManager::initBLE(const String &name, int powerLevel) {
     }
 
     std::string nameStr = name.c_str();
-    NimBLEDevice::init(nameStr);
+    if (!NimBLEDevice::init(nameStr)) {
+        displayError("BLE init failed", true);
+        return false;
+    }
     NimBLEDevice::setPower((esp_power_level_t)powerLevel);
 
     currentDeviceName = name;

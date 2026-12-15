@@ -106,15 +106,21 @@ void stopBLEStack() {
         pBLEScan = nullptr;
     }
 
-    if (is_ble_inited) {
+#if !defined(LITE_VERSION)
+    if (hid_ble) {
+        delete hid_ble;
+        hid_ble = nullptr;
+    }
+#endif
+
+    if (is_ble_inited || NimBLEDevice::isInitialized()) {
 #if !defined(LITE_VERSION)
         if (BLEStateManager::isBLEActive() || BLEStateManager::getActiveClientCount() > 0) {
             BLEStateManager::deinitBLE(true);
         } else
 #endif
-            if (BLEDevice::getScan() != nullptr || BLEDevice::getAdvertising() != nullptr ||
-                BLEDevice::getServer() != nullptr || BLEConnected) {
-            BLEDevice::deinit();
+        {
+            BLEDevice::deinit(true);
         }
     }
 
@@ -127,35 +133,30 @@ void stopBLEStack() {
     bleDataTransferEnabled = false;
     is_ble_inited = false;
     BLEConnected = false;
-#if !defined(LITE_VERSION)
-    if (hid_ble) {
-        delete hid_ble;
-        hid_ble = nullptr;
-    }
-#endif
 }
 
 bool ble_scan_setup() {
     if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
-        if (WiFi.getMode() != WIFI_MODE_NULL || wifiConnected) {
-            wifiDisconnect();
-            delay(200);
-        }
-
+        wifiDisconnect();
+        delay(80);
         stopBLEStack();
-        delay(100);
+        delay(60);
     }
 
     RAM_LOG("ble-scan pre-init");
 
-    // FIX: Always try to init - if already init'd, it's a no-op
+    // Always verify DMA memory and check BLEDevice::init() return value
     if (!radioHasMemForBle()) {
         displayError("Low RAM: free WiFi/SD first", true);
         returnToMenu = true;
         return false;
     }
 
-    BLEDevice::init("");
+    if (!BLEDevice::init("")) {
+        displayError("BLE init failed", true);
+        returnToMenu = true;
+        return false;
+    }
     is_ble_inited = true;
 
     RAM_LOG("ble-scan post-init");
@@ -286,7 +287,10 @@ bool initBLEServer() {
     String blename = "EyeOfRa-" + String((uint8_t)(chipid >> 32), HEX);
 
     if (!is_ble_inited) {
-        BLEDevice::init(blename.c_str());
+        if (!radioHasMemForBle() || !BLEDevice::init(blename.c_str())) {
+            displayError("BLE server init failed", true);
+            return false;
+        }
         is_ble_inited = true;
     }
 

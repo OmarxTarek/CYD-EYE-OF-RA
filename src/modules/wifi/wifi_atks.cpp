@@ -112,14 +112,9 @@ void nextChannel() {
 
 void wifi_complete_cleanup(bool wait = true) {
     Serial.println("[WIFI_ATK] Complete WiFi cleanup");
-    esp_wifi_set_promiscuous(false);
-    esp_wifi_set_promiscuous_rx_cb(NULL);
-    esp_wifi_stop();
-    WiFi.disconnect(true);
-#ifndef CONFIG_IDF_TARGET_ESP32P4
-    WiFi.mode(WIFI_OFF);
-#endif
-    if (wait) delay(300);
+    cleanlyStopWebUiForWiFiFeature();
+    wifiDisconnect();
+    if (wait) delay(150);
 }
 
 void checkHeap(const char *tag) {
@@ -258,6 +253,7 @@ bool wifi_atk_unsetWifi() {
 }
 
 void wifi_atk_menu() {
+    cleanlyStopWebUiForWiFiFeature();
     resetGlobalState();
 
     if (WiFi.getMode() == WIFI_MODE_NULL) wifi_complete_cleanup(false);
@@ -276,7 +272,7 @@ void wifi_atk_menu() {
     };
     addOptionToMainMenu();
     loopOptions(options);
-    if (!returnToMenu) {
+    if (scanAtks && !returnToMenu) {
         if (!wifi_atk_setWifi()) return;
     }
     if (scanAtks) {

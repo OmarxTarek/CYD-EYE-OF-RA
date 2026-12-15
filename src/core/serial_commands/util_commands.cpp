@@ -215,13 +215,13 @@ uint32_t helpCallback(cmd *c) {
 }
 
 void optionsList() {
-    int i = 0;
     Serial.println("\nActual Menu: " + menuOptionLabel);
     Serial.println("Options available: ");
-    for (auto opt : options) {
+    const size_t n = options.size();
+    for (size_t i = 0; i < n && i < options.size(); i++) {
+        const Option &opt = options[i];
         String txt = (opt.hovered ? ">" : " ") + String(i) + " - " + opt.label;
         Serial.println(txt);
-        i++;
     }
 }
 

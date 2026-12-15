@@ -79,6 +79,7 @@ bool EyeRaTransceiver::start(uint8_t channel) {
     memcpy(_psk, getActiveLabPsk(), kEyeRaPskLen);
 
     cleanlyStopWebUiForWiFiFeature();
+    if (!wifiConnected) { wifiDisconnect(); }
     if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
         stopBLEStack();
         vTaskDelay(pdMS_TO_TICKS(80));
@@ -172,6 +173,7 @@ void EyeRaTransceiver::stop() {
         vQueueDelete(gRxQueue);
         gRxQueue = nullptr;
     }
+    if (!wifiConnected) { wifiDisconnect(); }
 }
 
 void EyeRaTransceiver::cycleSuite() {

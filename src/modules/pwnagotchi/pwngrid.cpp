@@ -13,6 +13,7 @@ Thanks to @bmorcelli (Pirata) for his help doing a better code.
 #include "../wifi/sniffer.h"
 #include "core/wifi/wifi_common.h"
 #include <algorithm>
+#include <nvs_flash.h>
 
 uint8_t pwngrid_friends_tot = 0;
 std::vector<pwngrid_peer> pwngrid_peers;
@@ -262,6 +263,7 @@ void pwnSnifferCallback(void *buf, wifi_promiscuous_pkt_type_t type) {
     if (type == WIFI_PKT_MGMT) {
         // Remove frame check sequence bytes
         int len = snifferPacket->rx_ctrl.sig_len - 4;
+        if (len < 38) return;
         int fctl = ntohs(frameControl->fctl);
         const wifi_ieee80211_packet_t *ipkt = (wifi_ieee80211_packet_t *)snifferPacket->payload;
         const WifiMgmtHdr *hdr = &ipkt->hdr;
@@ -309,16 +311,31 @@ const wifi_promiscuous_filter_t filter = {
 
 void initPwngrid() {
     ensureWifiPlatform();
+    (void)nvs_flash_init();
     wifi_init_config_t WIFI_INIT_CONFIG = WIFI_INIT_CONFIG_DEFAULT();
     esp_wifi_init(&WIFI_INIT_CONFIG);
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
-    esp_wifi_set_mode(WIFI_MODE_AP);
-    esp_wifi_start();
+
+    wifi_config_t ap_cfg = {};
+    strlcpy((char *)ap_cfg.ap.ssid, "RaGotchi", sizeof(ap_cfg.ap.ssid));
+    ap_cfg.ap.ssid_len = strlen("RaGotchi");
+    ap_cfg.ap.channel = 1;
+    ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
+    ap_cfg.ap.ssid_hidden = 1;
+    ap_cfg.ap.max_connection = 1;
+    ap_cfg.ap.beacon_interval = 100;
+
+    if (esp_wifi_set_mode(WIFI_MODE_AP) != ESP_OK ||
+        esp_wifi_set_config(WIFI_IF_AP, &ap_cfg) != ESP_OK ||
+        esp_wifi_start() != ESP_OK) {
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        esp_wifi_start();
+    }
+    esp_wifi_set_ps(WIFI_PS_NONE);
     esp_wifi_set_promiscuous_filter(&filter);
-    esp_wifi_set_promiscuous(true);
     esp_wifi_set_promiscuous_rx_cb(pwnSnifferCallback);
-    // esp_wifi_set_ps(WIFI_PS_NONE);
-    esp_wifi_set_channel(random(0, 14), WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_promiscuous(true);
+    esp_wifi_set_channel(random(1, 12), WIFI_SECOND_CHAN_NONE);
     vTaskDelay(1 / portTICK_RATE_MS);
 }
 #endif

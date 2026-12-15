@@ -13,40 +13,39 @@
 #include <globals.h>
 
 void BleMenu::optionsMenu() {
-    options.clear();
+    returnToMenu = false;
+    std::vector<Option> menuOptions;
+    menuOptions.reserve(12);
 #if !defined(LITE_VERSION)
     if (BLEConnected) {
-        options.push_back({"Disconnect", [=]() {
-                               BLEDevice::deinit();
-                               BLEConnected = false;
-                               delete hid_ble;
-                               hid_ble = nullptr;
+        menuOptions.push_back({"Disconnect", [=]() {
+                               stopBLEStack();
                            }});
     }
 #endif
 #if !defined(LITE_VERSION)
-    options.push_back({"BLE Discovery", ble_scan});
-    options.push_back({"Media Cmds", [=]() { MediaCommands(hid_ble, true); }});
-    options.push_back({"iBeacon", [=]() {
+    menuOptions.push_back({"BLE Discovery", ble_scan});
+    menuOptions.push_back({"Media Cmds", [=]() { MediaCommands(hid_ble, true); }});
+    menuOptions.push_back({"iBeacon", [=]() {
                            ibeacon("EyeOfRa", "e4c159a0-8c82-11e6-bdf4-0800200c9a66", 0x004C);
                        }});
-    options.push_back({"Bad BLE", [=]() { ducky_setup(hid_ble, true); }});
-    options.push_back({"BLE Keyboard", [=]() { ducky_keyboard(hid_ble, true); }});
+    menuOptions.push_back({"Bad BLE", [=]() { ducky_setup(hid_ble, true); }});
+    menuOptions.push_back({"BLE Keyboard", [=]() { ducky_keyboard(hid_ble, true); }});
 #endif
-    options.push_back({"BLE Spam", [=]() { spamMenu(); }});
+    menuOptions.push_back({"BLE Spam", [=]() { spamMenu(); }});
 
 #if !defined(LITE_VERSION)
-    options.push_back({"BLE Suite", [=]() { BleSuiteMenu(); }});
+    menuOptions.push_back({"BLE Suite", [=]() { BleSuiteMenu(); }});
 #if !defined(EYE_OF_RA_LEAN_MENU)
-    options.push_back({"Ninebot", [=]() { BLENinebot(); }});
+    menuOptions.push_back({"Ninebot", [=]() { BLENinebot(); }});
 #endif
-    options.push_back({"Presenter mode", [=]() { PresenterMode(hid_ble, true); }});
+    menuOptions.push_back({"Presenter mode", [=]() { PresenterMode(hid_ble, true); }});
 #else
-    options.push_back({"BLE Sniffer", [=]() { BLE_SnifferMenu(); }});
+    menuOptions.push_back({"BLE Sniffer", [=]() { BLE_SnifferMenu(); }});
 #endif
-    addOptionToMainMenu();
+    menuOptions.push_back({"Main Menu", [=]() { returnToMenu = true; }});
 
-    loopOptions(options, MENU_TYPE_SUBMENU, "Bluetooth", 0, false);
+    loopOptions(menuOptions, MENU_TYPE_SUBMENU, "Bluetooth", 0, false);
 }
 
 void BleMenu::drawIcon(float scale) {

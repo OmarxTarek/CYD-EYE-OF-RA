@@ -20,6 +20,9 @@
 #include "core/wifi/wifi_common.h"
 #include <WiFi.h>
 
+void cleanlyStopWebUiForWiFiFeature();
+void stopBLEStack();
+
 // Largest contiguous DMA-capable internal block, in bytes. This is the number
 // that gates Wi-Fi/BLE controller init.
 static inline size_t radioLargestDmaBlock() { return heap_caps_get_largest_free_block(MALLOC_CAP_DMA); }
@@ -29,11 +32,17 @@ static inline size_t radioLargestDmaBlock() { return heap_caps_get_largest_free_
 constexpr size_t RADIO_WIFI_MIN_DMA_BLOCK = 15 * 1024;
 
 // Minimum contiguous DMA block required before bringing the BLE stack up.
-// Measured on Cardputer ADV: with the SDR bank reserved the menu heap only has
-// ~15.8 kB contiguous and the controller still fails ("Malloc failed"), so the
-// threshold must sit comfortably above that; the SDR bank hand-off below gives
-// the heap ~64 kB more when the check fails.
+// On classic ESP32 (e.g. CYD-2432S028) the BLE controller uses its pre-reserved
+// static 0x3FFB0000 bank (protected by bleInUse() == true), so NimBLE host init
+// only needs ~19 KB heap (< 8 KB per block). On ESP32-S3 (Cardputer ADV) the
+// controller dynamically allocates a large contiguous DMA block (~48 KB).
+#if defined(CONFIG_IDF_TARGET_ESP32)
+constexpr size_t RADIO_BLE_MIN_DMA_BLOCK = 20 * 1024;
+constexpr size_t RADIO_BLE_MIN_FREE_HEAP = 32 * 1024;
+#else
 constexpr size_t RADIO_BLE_MIN_DMA_BLOCK = 48 * 1024;
+constexpr size_t RADIO_BLE_MIN_FREE_HEAP = 48 * 1024;
+#endif
 
 // SDR bank hand-off (implemented in modules/wifi/sdr.cpp): the SDR engine's
 // 64 KiB SRAM bank is kept out of the heap behind a fence allocation so the IQ
@@ -49,6 +58,11 @@ static inline void sdrBankHeapInit() {}
 #endif
 
 static inline bool radioHasMemForWifi() {
+#ifndef BOARD_HAS_PSRAM
+    // On no-PSRAM ESP32 boards (like CYD-2432S028), tear down any lingering NimBLE stack first
+    // so Wi-Fi always gets a clean contiguous DMA block.
+    stopBLEStack();
+#endif
     if (radioLargestDmaBlock() >= RADIO_WIFI_MIN_DMA_BLOCK) return true;
     // Heap looks tight: hand the SDR bank back to the heap before Wi-Fi init
     sdrBankHeapInit();
@@ -56,39 +70,52 @@ static inline bool radioHasMemForWifi() {
     return radioLargestDmaBlock() >= RADIO_WIFI_MIN_DMA_BLOCK;
 }
 
+static inline bool radioHasBleHeadroom() {
+    return radioLargestDmaBlock() >= RADIO_BLE_MIN_DMA_BLOCK &&
+           heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= RADIO_BLE_MIN_FREE_HEAP;
+}
+
 static inline bool radioHasMemForBle() {
-    // return true; // uncomment to disable it
-    if (radioLargestDmaBlock() >= RADIO_BLE_MIN_DMA_BLOCK) return true;
+#ifndef BOARD_HAS_PSRAM
+    // On no-PSRAM ESP32 boards, Wi-Fi (~45 KB DMA) and NimBLE cannot coexist safely.
+    // Proactively shut down WebUI and both Arduino + raw ESP-IDF Wi-Fi first.
+    cleanlyStopWebUiForWiFiFeature();
+    wifiDisconnect();
+    delay(80);
+#endif
+    if (radioHasBleHeadroom()) return true;
 
     // Not enough DMA memory - first hand the SDR bank back to the heap
     sdrBankHeapInit();
     sdrBankReleaseForRadio();
-    if (radioLargestDmaBlock() >= RADIO_BLE_MIN_DMA_BLOCK) {
+    if (radioHasBleHeadroom()) {
         return true;
     }
 
-    // Still not enough - try to free WiFi
+    // Still not enough - ensure Wi-Fi is completely torn down (covers PSRAM boards under pressure too)
     Serial.println("[RAM] Low contiguous DMA memory for BLE, attempting to free WiFi...");
-
-    // Disconnect WiFi if active
-    if (WiFi.getMode() != WIFI_MODE_NULL || wifiConnected) {
-        wifiDisconnect();
-        delay(200);
-        #ifdef WIFI_DEINIT_ON_DISCONNECT
-        WiFi.mode(WIFI_OFF);
-        #endif
-        delay(300);
-    }
+    cleanlyStopWebUiForWiFiFeature();
+    wifiDisconnect();
+    delay(150);
 
     // Recheck after freeing WiFi
-    if (radioLargestDmaBlock() >= RADIO_BLE_MIN_DMA_BLOCK) {
-        Serial.printf("[RAM] WiFi freed, DMA block: %d bytes\n", radioLargestDmaBlock());
+    if (radioHasBleHeadroom()) {
+        Serial.printf(
+            "[RAM] WiFi freed, DMA block: %u bytes, free internal: %u bytes\n",
+            (unsigned)radioLargestDmaBlock(),
+            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)
+        );
         return true;
     }
 
     // Still not enough - return false, caller shows error
-    Serial.printf("[RAM] Still only %d bytes DMA block, minimum %d needed\n",
-                  radioLargestDmaBlock(), RADIO_BLE_MIN_DMA_BLOCK);
+    Serial.printf(
+        "[RAM] Still only %u bytes DMA / %u free internal, minimum %u / %u needed\n",
+        (unsigned)radioLargestDmaBlock(),
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+        (unsigned)RADIO_BLE_MIN_DMA_BLOCK,
+        (unsigned)RADIO_BLE_MIN_FREE_HEAP
+    );
     return false;
 }
 
