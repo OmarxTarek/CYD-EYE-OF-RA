@@ -12,14 +12,16 @@ struct CryptoSelfTestReport {
     bool plain_ok;
     bool weak_xor_ok;
     bool aes_gcm_ok;
+    bool rsa_oaep_ok;
+    bool hybrid_rsa_aes_ok;
     bool locked_no_key_ok;
     bool tamper_reject_ok;
     bool sniffer_filter_ok;
     uint32_t free_heap_bytes;
 
     bool allPassed() const {
-        return psk_ok && plain_ok && weak_xor_ok && aes_gcm_ok && locked_no_key_ok &&
-               tamper_reject_ok && sniffer_filter_ok;
+        return psk_ok && plain_ok && weak_xor_ok && aes_gcm_ok && rsa_oaep_ok &&
+               hybrid_rsa_aes_ok && locked_no_key_ok && tamper_reject_ok && sniffer_filter_ok;
     }
 };
 

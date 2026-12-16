@@ -21,7 +21,7 @@ constexpr size_t kMin80211EspNowHeaderLen = 39;
 } // namespace
 
 bool isValidCipherSuite(uint8_t rawSuiteId) {
-    return rawSuiteId <= static_cast<uint8_t>(CipherSuite::AES_256_GCM);
+    return rawSuiteId <= static_cast<uint8_t>(CipherSuite::HYBRID_RSA_AES);
 }
 
 const char *cipherSuiteToName(CipherSuite suite) {
@@ -29,6 +29,8 @@ const char *cipherSuiteToName(CipherSuite suite) {
         case CipherSuite::PLAIN: return "PLAIN";
         case CipherSuite::WEAK_XOR: return "WEAK_XOR";
         case CipherSuite::AES_256_GCM: return "AES_256_GCM";
+        case CipherSuite::RSA_1024_OAEP: return "RSA_1024_OAEP";
+        case CipherSuite::HYBRID_RSA_AES: return "HYBRID_RSA_AES";
         default: return "UNKNOWN";
     }
 }
@@ -41,7 +43,9 @@ const char *decryptStatusToLabel(FrameDecryptStatus status) {
     switch (status) {
         case FrameDecryptStatus::OK_PLAIN: return "PLAIN (UNENCRYPTED)";
         case FrameDecryptStatus::OK_WEAK_XOR: return "WEAK_XOR RECOVERED";
-        case FrameDecryptStatus::OK_AUTHENTICATED: return "GCM TAG OK";
+        case FrameDecryptStatus::OK_AUTHENTICATED: return "AES-256-GCM TAG OK";
+        case FrameDecryptStatus::OK_RSA_OAEP: return "RSA-1024 OAEP OK";
+        case FrameDecryptStatus::OK_HYBRID_RSA_AES: return "HYBRID RSA+AES OK";
         case FrameDecryptStatus::LOCKED_NO_KEY: return "LOCKED (NO KEY)";
         case FrameDecryptStatus::TAG_INVALID: return "TAG INVALID (TAMPERED)";
         case FrameDecryptStatus::MALFORMED:

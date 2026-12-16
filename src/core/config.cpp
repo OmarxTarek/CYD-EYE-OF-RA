@@ -933,10 +933,9 @@ void BruceConfig::removeQrCodeEntry(const String &menuName) {
 }
 
 void BruceConfig::addWebUISession(const String &token) {
+    // Keep WebUI session tokens in RAM only — writing LittleFS inside AsyncTCP callbacks causes stalls/401 races
     webUISessions.push_back(token);
-    // Limit to maximum 5 sessions - remove oldest (first element) if exceeded
-    if (webUISessions.size() > 5) { webUISessions.erase(webUISessions.begin()); }
-    saveFile();
+    if (webUISessions.size() > 8) { webUISessions.erase(webUISessions.begin()); }
 }
 
 void BruceConfig::removeWebUISession(const String &token) {
@@ -946,28 +945,9 @@ void BruceConfig::removeWebUISession(const String &token) {
             break;
         }
     }
-    saveFile();
 }
 
 bool BruceConfig::isValidWebUISession(const String &token) {
     auto it = std::find(webUISessions.begin(), webUISessions.end(), token);
-
-    if (it == webUISessions.end()) {
-        return false; // Token not found
-    }
-
-    // Check if token is already at the end (most recent position)
-    if (it == webUISessions.end() - 1) {
-        return true; // Already most recent, no changes needed
-    }
-
-    // Move token to end and save
-    webUISessions.erase(it);
-    webUISessions.push_back(token);
-
-    // Limit to maximum 10 sessions
-    if (webUISessions.size() > 10) { webUISessions.erase(webUISessions.begin()); }
-
-    saveFile();
-    return true;
+    return it != webUISessions.end();
 }

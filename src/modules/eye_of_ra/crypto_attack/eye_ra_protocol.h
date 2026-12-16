@@ -15,14 +15,17 @@ constexpr uint16_t kEyeRaMagic = 0x5241;   // 'R','A' -> little-endian wire byte
 constexpr uint8_t kEyeRaVersion = 0x01;    // Protocol v1
 constexpr uint8_t kEyeRaDefaultChannel = 6; // Fixed 2.4 GHz lab channel (fallbacks: 1, 11)
 
-constexpr size_t kEyeRaNonceLen = 12;          // 96-bit AES-GCM IV / nonce
-constexpr size_t kEyeRaTagLen = 16;            // 128-bit AES-GCM authentication tag
-constexpr size_t kEyeRaMaxCiphertextLen = 160; // Max UTF-8 / encrypted payload bytes
-constexpr size_t kEyeRaHeaderLen = 22;         // Packed header size before variable ciphertext[]
+constexpr size_t kEyeRaNonceLen = 12;              // 96-bit AES-GCM IV / nonce
+constexpr size_t kEyeRaTagLen = 16;                // 128-bit AEAD / SHA-256 integrity tag
+constexpr size_t kEyeRaRsaBlockLen = 128;          // 1024-bit RSA modulus / OAEP block size
+constexpr size_t kEyeRaRsaOaepMaxPlainLen = 62;    // Max direct RSA-1024-OAEP-SHA256 payload (128 - 2*32 - 2)
+constexpr size_t kEyeRaHybridMaxPlainLen = 80;     // Max AES-256-GCM body after 128B RSA session-key wrap
+constexpr size_t kEyeRaMaxCiphertextLen = 208;     // Max encrypted payload bytes (128B RSA + 80B AES-GCM)
+constexpr size_t kEyeRaHeaderLen = 22;             // Packed header size before variable ciphertext[]
 constexpr size_t kEyeRaOverheadLen = kEyeRaHeaderLen + kEyeRaTagLen;            // 38 bytes
 constexpr size_t kEyeRaMinWireLen = kEyeRaOverheadLen + 1;                      // 39 bytes (len = 1)
-constexpr size_t kEyeRaMaxWireLen = kEyeRaOverheadLen + kEyeRaMaxCiphertextLen; // 198 bytes (< 250B ESP-NOW v1)
-constexpr size_t kEyeRaPskLen = 32;            // 256-bit key (SHA-256 of lab passphrase)
+constexpr size_t kEyeRaMaxWireLen = kEyeRaOverheadLen + kEyeRaMaxCiphertextLen; // 246 bytes (<= 250B ESP-NOW v1)
+constexpr size_t kEyeRaPskLen = 32;                // 256-bit key (SHA-256 of lab passphrase)
 
 // Macro-style constant aliases used by eye_ra_espnow / eye_ra_sniffer / crypto_link_runner
 constexpr uint16_t EYE_RA_MAGIC = kEyeRaMagic;
@@ -60,24 +63,42 @@ constexpr uint8_t kWifiVendorElementId = 0xDD;
 constexpr uint8_t kEspNowVendorType = 0x04;
 constexpr uint8_t kEspressifOui[3] = {0x18, 0xFE, 0x34};
 
-// Unified CipherSuite enum (aliases kPlain/kWeakXor/kAes256Gcm preserve ODR compatibility across all modules)
+// Unified CipherSuite enum (aliases preserve ODR compatibility across all modules)
 enum class CipherSuite : uint8_t {
     PLAIN = 0,
     WEAK_XOR = 1,
     AES_256_GCM = 2,
+    RSA_1024_OAEP = 3,
+    HYBRID_RSA_AES = 4,
     kPlain = PLAIN,
     kWeakXor = WEAK_XOR,
     kAes256Gcm = AES_256_GCM,
+    kRsa1024Oaep = RSA_1024_OAEP,
+    kHybridRsaAes = HYBRID_RSA_AES,
 };
 
 enum class FrameDecryptStatus : uint8_t {
-    OK_PLAIN = 0,         // PLAIN suite decoded directly
-    OK_WEAK_XOR = 1,      // WEAK_XOR suite trivially recovered
-    OK_AUTHENTICATED = 2, // AES_256_GCM tag verified & plaintext recovered
-    LOCKED_NO_KEY = 3,    // AES_256_GCM captured while authorized lab key is OFF
-    TAG_INVALID = 4,      // AES_256_GCM 16-byte authentication tag failed (tampered / wrong key)
-    MALFORMED = 5,        // Invalid wire frame or mbedTLS internal failure
+    OK_PLAIN = 0,          // PLAIN suite decoded directly
+    OK_WEAK_XOR = 1,       // WEAK_XOR suite trivially recovered
+    OK_AUTHENTICATED = 2,  // AES_256_GCM tag verified & plaintext recovered
+    LOCKED_NO_KEY = 3,     // Encrypted frame captured while authorized lab key is OFF
+    TAG_INVALID = 4,       // AEAD / RSA-OAEP integrity tag or unwrap failed (tampered / wrong key)
+    MALFORMED = 5,         // Invalid wire frame or mbedTLS internal failure
+    OK_RSA_OAEP = 6,       // RSA_1024_OAEP private-key unwrap + SHA-256 tag verified
+    OK_HYBRID_RSA_AES = 7, // HYBRID_RSA_AES RSA-1024 key unwrap + AES-256-GCM AEAD tag verified
 };
+
+inline bool isAuthenticatedDecryptOk(FrameDecryptStatus st) {
+    return st == FrameDecryptStatus::OK_AUTHENTICATED ||
+           st == FrameDecryptStatus::OK_RSA_OAEP ||
+           st == FrameDecryptStatus::OK_HYBRID_RSA_AES;
+}
+
+inline bool isStrongCryptoSuite(CipherSuite s) {
+    return s == CipherSuite::AES_256_GCM ||
+           s == CipherSuite::RSA_1024_OAEP ||
+           s == CipherSuite::HYBRID_RSA_AES;
+}
 
 enum class TagVerifyState : uint8_t {
     NOT_APPLICABLE = 0,
@@ -91,12 +112,12 @@ enum class TagVerifyState : uint8_t {
 struct __attribute__((packed)) EyeRaWireHeader {
     uint16_t magic;                // Offset 0:  0x5241 (LE: 0x41, 0x52)
     uint8_t version;               // Offset 2:  0x01
-    uint8_t suite_id;              // Offset 3:  CipherSuite (0..2)
+    uint8_t suite_id;              // Offset 3:  CipherSuite (0..4)
     uint8_t flags;                 // Offset 4:  kEyeRaFlagTamper bitmask
     uint8_t sender_id;             // Offset 5:  1 = CYD #1, 2 = CYD #2
     uint16_t msg_seq;              // Offset 6:  Monotonic sequence number (LE)
     uint8_t nonce[kEyeRaNonceLen]; // Offset 8:  96-bit random IV (zeroed in PLAIN)
-    uint16_t ciphertext_len;       // Offset 20: Payload byte count (1..160, LE)
+    uint16_t ciphertext_len;       // Offset 20: Payload byte count (1..208, LE)
 };
 
 static_assert(sizeof(EyeRaWireHeader) == kEyeRaHeaderLen, "EyeRaWireHeader must be exactly 22 bytes");

@@ -25,13 +25,16 @@ FS _webFS = LittleFS;
 // WiFi as a Client
 const int default_webserverporthttp = 80;
 
-// WiFi as an Access Point
-IPAddress AP_GATEWAY(172, 0, 0, 1); // Gateway
+// WiFi as an Access Point (standard RFC 1918 private LAN IP)
+IPAddress AP_GATEWAY(192, 168, 4, 1); // Gateway
 
 AsyncWebServer *server = nullptr; // initialise webserver
 const char *host = "eyeofra";
 String uploadFolder = "";
 static bool mdnsRunning = false;
+static bool s_corsHeaderAdded = false;
+static bool s_screenLoggingActive = false;
+static volatile bool s_screenReqBusy = false;
 static uint8_t *gScreenBinBuffer = nullptr;
 static size_t gScreenBinBufferSize = 0;
 
@@ -48,7 +51,11 @@ String generateToken(int length = 24) {
 **  Turn off the WebUI
 **********************************************************************/
 void stopWebUi() {
-    tft.setLogging(false);
+    if (s_screenLoggingActive) {
+        tft.setLogging(false);
+        s_screenLoggingActive = false;
+    }
+    s_screenReqBusy = false;
     isWebUIActive = false;
     if (server) {
         server->end();
@@ -103,22 +110,21 @@ void cleanlyStopWebUiForWiFiFeature() {
 **********************************************************************/
 void loopOptionsWebUi() {
     if (isWebUIActive) {
-        bool opt = WiFi.getMode() - 1;
-        options = {
-            {"Stop WebUI", stopWebUi},
-            {"WebUi screen", lambdaHelper(startWebUi, opt)}
+        bool opt = (WiFi.getMode() == WIFI_MODE_AP || WiFi.getMode() == WIFI_MODE_APSTA);
+        std::vector<Option> webOpts = {
+            {"Stop WebUI",   stopWebUi                   },
+            {"WebUI Screen", lambdaHelper(startWebUi, opt)},
+            {"Back",         []() {}                     },
         };
-        addOptionToMainMenu();
-        loopOptions(options);
+        loopOptions(webOpts, MENU_TYPE_SUBMENU, "WebUI");
         return;
     }
-    options = {
-        {"my Network", lambdaHelper(startWebUi, false)},
-        {"AP mode",    lambdaHelper(startWebUi, true) },
+    std::vector<Option> webOpts = {
+        {"AP Mode (192.168.4.1)", lambdaHelper(startWebUi, true) },
+        {"My Network (STA)",      lambdaHelper(startWebUi, false)},
+        {"Back",                  []() {}                        },
     };
-
-    loopOptions(options);
-    // On fail installing will run the following line
+    loopOptions(webOpts, MENU_TYPE_SUBMENU, "WebUI");
 }
 
 /**********************************************************************
@@ -146,6 +152,10 @@ String listFiles(FS &fs, const String &folder) {
 
     File root = fs.open(folder);
     uploadFolder = folder;
+    if (!root || !root.isDirectory()) {
+        if (root) { root.close(); }
+        return returnText;
+    }
 
     while (true) {
         bool isDir;
@@ -240,28 +250,28 @@ void handleUpload(
         if (uploadFolder == "/") uploadFolder = "";
         if (!index) {
             if (request->hasArg("password")) filename = filename + ".enc";
-            // Serial.println("File: " + uploadFolder + "/" + filename);
             String relativePath = filename;
             String fullPath = uploadFolder + "/" + relativePath;
             String dirPath = fullPath.substring(0, fullPath.lastIndexOf("/"));
             if (dirPath.length() > 0) { createDirRecursive(dirPath, _webFS); }
-        RETRY:
-            request->_tempFile = _webFS.open(uploadFolder + "/" + filename, "w");
+            // Bounded open retry (never infinite-loop inside AsyncTCP task)
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                request->_tempFile = _webFS.open(uploadFolder + "/" + filename, "w");
+                if (request->_tempFile) { break; }
+                vTaskDelay(pdMS_TO_TICKS(5));
+            }
             if (!request->_tempFile) {
-                // Serial.println("Failed to open file for writing: " + uploadFolder + "/" + filename);
-                goto RETRY;
+                Serial.println("Failed to open upload file: " + uploadFolder + "/" + filename);
+                return;
             }
         }
 
         if (len) {
             if (request->hasArg("password")) {
-                // encryption requested
-                static int chunck_no = 0;
-                if (chunck_no != 0) {
-                    // TODO: handle multiple chunks
-                    request->send(404, "text/html", "file is too big");
+                if (index != 0) {
+                    request->send(413, "text/plain", "Encrypted upload too large");
                     return;
-                } else chunck_no += 1;
+                }
                 String enc_password = request->arg("password");
                 String plaintext = String((char *)data).substring(0, len);
                 String cyphertxt = encryptString(plaintext, enc_password);
@@ -300,28 +310,30 @@ void drawWebUiScreen(bool mode_ap) {
 
     if (mode_ap) {
         tft.setCursor(padX, currentY);
-        tft.print("Net: " + bruceConfig.wifiAp.ssid + "/" + bruceConfig.wifiAp.pwd);
+        tft.print("Net: " + bruceConfig.wifiAp.ssid + " / " + bruceConfig.wifiAp.pwd);
         currentY += LH * FP + 6;
     }
 
     tft.setCursor(padX, currentY);
-    if (mdnsRunning) tft.print("Url: http://eyeofra.local");
+    tft.print("Url: http://" + txt);
+    currentY += LH * FP + 6;
+
+    if (mdnsRunning) {
+        tft.setCursor(padX, currentY);
+        tft.print("Alt: http://eyeofra.local");
+        currentY += LH * FP + 6;
+    }
+
+    tft.setCursor(padX, currentY);
+    tft.print("Usr: " + String(bruceConfig.webUI.user) + " | Pwd: " + String(bruceConfig.webUI.pwd));
     currentY += LH * FP + 6;
 
     tft.setCursor(padX, currentY);
-    tft.print("IP:  " + txt);
-    currentY += LH * FP + 6;
-
-    tft.setCursor(padX, currentY);
-    tft.print("Usr: " + String(bruceConfig.webUI.user));
-    currentY += LH * FP + 6;
-
-    tft.setCursor(padX, currentY);
-    tft.print("Pwd: " + String(bruceConfig.webUI.pwd));
+    tft.print(sdcardMounted ? "SD : Mounted (/EyeOfRa)" : "SD : Not Mounted (LittleFS)");
 
     tft.setTextColor(TFT_RED, bruceConfig.bgColor);
     tft.setTextSize(FP);
-    tft.drawCentreString("press Esc to stop", tftWidth / 2, tftHeight - 2 * LH * FP - 5, 1);
+    tft.drawCentreString("Tap ESC to pause/stop WebUI", tftWidth / 2, tftHeight - 2 * LH * FP - 5, 1);
 
 #if defined(HAS_TOUCH)
     TouchFooter();
@@ -424,7 +436,10 @@ static bool startMdnsResponder() {
 **********************************************************************/
 void configureWebServer() {
     mdnsRunning = startMdnsResponder();
-    DefaultHeaders::Instance().addHeader("Access-Control-Allow-Origin", "*");
+    if (!s_corsHeaderAdded) {
+        DefaultHeaders::Instance().addHeader("Access-Control-Allow-Origin", "*");
+        s_corsHeaderAdded = true;
+    }
     server->onNotFound(notFound);
 
     // Index
@@ -442,11 +457,12 @@ void configureWebServer() {
 
             if (username == bruceConfig.webUI.user && password == bruceConfig.webUI.pwd) {
                 String token = generateToken();
+                // Register session token BEFORE sending 302 redirect so immediate GET / succeeds
+                bruceConfig.addWebUISession(token);
                 AsyncWebServerResponse *response = request->beginResponse(302);
                 response->addHeader("Location", "/");
                 response->addHeader("Set-Cookie", "BRUCESESSION=" + token + "; Path=/; HttpOnly");
                 request->send(response);
-                bruceConfig.addWebUISession(token);
                 return;
             }
         }
@@ -521,9 +537,18 @@ void configureWebServer() {
         }
     });
 
-    // Get Screen
+    // Get Screen (lazily enables TFT logging only when Navigator is opened)
     server->on("/getscreen", HTTP_GET, [](AsyncWebServerRequest *request) {
         if (checkUserWebAuth(request)) {
+            if (s_screenReqBusy) {
+                request->send(503, "text/plain", "Screen busy");
+                return;
+            }
+            s_screenReqBusy = true;
+            if (!s_screenLoggingActive) {
+                tft.setLogging(true);
+                s_screenLoggingActive = true;
+            }
             const size_t desiredSize = static_cast<size_t>(MAX_LOG_ENTRIES) * MAX_LOG_SIZE + 16;
             if (!gScreenBinBuffer || gScreenBinBufferSize < desiredSize) {
                 if (gScreenBinBuffer) {
@@ -534,6 +559,7 @@ void configureWebServer() {
                 if (!gScreenBinBuffer) gScreenBinBuffer = static_cast<uint8_t *>(malloc(desiredSize));
                 if (!gScreenBinBuffer) {
                     gScreenBinBufferSize = 0;
+                    s_screenReqBusy = false;
                     request->send(503, "text/plain", "Insufficient memory for screen buffer");
                     return;
                 }
@@ -543,6 +569,7 @@ void configureWebServer() {
             size_t binSize = 0;
             tft.getBinLog(gScreenBinBuffer, binSize);
             if (binSize > gScreenBinBufferSize) {
+                s_screenReqBusy = false;
                 request->send(500, "text/plain", "Screen buffer overflow");
                 return;
             }
@@ -550,6 +577,7 @@ void configureWebServer() {
                 request->beginResponse(200, "application/octet-stream", (const uint8_t *)gScreenBinBuffer, binSize);
             resp->addHeader("Cache-Control", "no-store");
             request->send(resp);
+            s_screenReqBusy = false;
         }
     });
 
@@ -558,10 +586,13 @@ void configureWebServer() {
     server->on("/touch", HTTP_POST, [](AsyncWebServerRequest *request) {
         if (!checkUserWebAuth(request)) { return; }
         if (request->hasArg("x") && request->hasArg("y")) {
-            const int16_t tx = static_cast<int16_t>(request->arg("x").toInt());
-            const int16_t ty = static_cast<int16_t>(request->arg("y").toInt());
+            const uint16_t tx = static_cast<uint16_t>(max(0L, request->arg("x").toInt()));
+            const uint16_t ty = static_cast<uint16_t>(max(0L, request->arg("y").toInt()));
             wakeUpScreen();
-            BruceTouchPoint tp = {tx, ty, true};
+            BruceTouchPoint tp{};
+            tp.pressed = true;
+            tp.x = tx;
+            tp.y = ty;
             hal_touch_apply(tp, false);
             vTaskDelay(pdMS_TO_TICKS(90));
             request->send(200, "text/plain", "OK");
@@ -575,12 +606,15 @@ void configureWebServer() {
     server->on("/rename", HTTP_POST, [](AsyncWebServerRequest *request) {
         if (checkUserWebAuth(request)) {
             if (request->hasArg("fileName") && request->hasArg("filePath")) {
-                String fs = request->arg("fs").c_str();
-                String fileName = request->arg("fileName").c_str();
-                String filePath = request->arg("filePath").c_str();
+                String fs = request->arg("fs");
+                String fileName = request->arg("fileName");
+                String filePath = request->arg("filePath");
                 String filePath2 = filePath.substring(0, filePath.lastIndexOf('/') + 1) + fileName;
-                // Rename the file of folder
                 if (fs == "SD") {
+                    if (!sdcardMounted) {
+                        request->send(503, "text/plain", "SD card not mounted");
+                        return;
+                    }
                     if (SD.rename(filePath, filePath2))
                         request->send(200, "text/plain", filePath + " renamed to " + filePath2);
                     else request->send(200, "text/plain", "Fail renaming file.");
@@ -666,6 +700,10 @@ void configureWebServer() {
 
                 FS *fs;
                 if (useSD) {
+                    if (!sdcardMounted) {
+                        request->send(503, "text/plain", "ERROR: SD card not mounted");
+                        return;
+                    }
                     fs = &SD;
                 } else fs = &LittleFS;
 
@@ -784,16 +822,15 @@ void configureWebServer() {
         handleUpload
     );
 
-    // Wi-Fi configuration
+    // Wi-Fi / WebUI credential configuration
     server->on("/wifi", HTTP_GET, [](AsyncWebServerRequest *request) {
         if (checkUserWebAuth(request)) {
             if (request->hasArg("usr") && request->hasArg("pwd")) {
-                const char *usr = request->arg("usr").c_str();
-                const char *pwd = request->arg("pwd").c_str();
-                bruceConfig.setWebUICreds(usr, pwd);
-                request->send(
-                    200, "text/plain", "User: " + String(usr) + " configured with password: " + String(pwd)
-                );
+                // Store Strings by value before passing .c_str() to avoid dangling pointers
+                String usr = request->arg("usr");
+                String pwd = request->arg("pwd");
+                bruceConfig.setWebUICreds(usr.c_str(), pwd.c_str());
+                request->send(200, "text/plain", "User: " + usr + " configured with password: " + pwd);
             }
         }
     });
@@ -807,44 +844,48 @@ void configureWebServer() {
 **********************************************************************/
 void startWebUi(bool mode_ap) {
     bool keepWifiConnected = false;
-    if (!WiFi.isConnected()) {
-        if (mode_ap) wifiConnectMenu(WIFI_AP);
-        else wifiConnectMenu(WIFI_STA);
+    const wifi_mode_t curMode = WiFi.getMode();
+    const bool apAlreadyRunning = (curMode == WIFI_MODE_AP || curMode == WIFI_MODE_APSTA);
+    const bool alreadyReady = mode_ap ? apAlreadyRunning : WiFi.isConnected();
+
+    if (!alreadyReady) {
+        bool connected = mode_ap ? wifiConnectMenu(WIFI_AP) : wifiConnectMenu(WIFI_STA);
+        if (!connected) {
+            return;
+        }
     } else {
         keepWifiConnected = true;
     }
 
-    // configure web server
-
     if (!server) {
-        // Clear this vector to free stack memory
-        options.clear();
-
         Serial.println("Configuring Webserver ...");
         if (psramFound()) server = (AsyncWebServer *)ps_malloc(sizeof(AsyncWebServer));
         else server = (AsyncWebServer *)malloc(sizeof(AsyncWebServer));
 
+        if (!server) {
+            displayError("Low RAM for WebUI", true);
+            if (!keepWifiConnected) { wifiDisconnect(); }
+            return;
+        }
+
         new (server) AsyncWebServer(default_webserverporthttp);
-
         configureWebServer();
-
         isWebUIActive = true;
     }
-    tft.setLogging();
     drawWebUiScreen(mode_ap);
 
+    delay(150);
+    check(EscPress);
     while (!check(EscPress)) {
-        // nothing here, just to hold the screen until the server is on.
-        vTaskDelay(pdMS_TO_TICKS(70));
+        vTaskDelay(pdMS_TO_TICKS(40));
     }
 
     bool closeServer = false;
-
-    options.clear();
-    options.emplace_back("Run in background", []() {});
-    options.emplace_back("Exit", [&closeServer]() { closeServer = true; });
-
-    loopOptions(options);
+    std::vector<Option> exitOpts = {
+        {"Run in Background", []() {}                               },
+        {"Stop & Exit WebUI", [&closeServer]() { closeServer = true; }},
+    };
+    loopOptions(exitOpts, MENU_TYPE_SUBMENU, "WebUI");
 
     if (closeServer) {
         stopWebUi();
