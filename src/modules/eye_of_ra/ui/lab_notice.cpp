@@ -357,26 +357,60 @@ struct AuditAp {
     int32_t rssi = -100;
     int32_t ch = 0;
     wifi_auth_mode_t auth = WIFI_AUTH_OPEN;
+    wifi_cipher_type_t pairwise = WIFI_CIPHER_TYPE_UNKNOWN;
+    wifi_cipher_type_t group = WIFI_CIPHER_TYPE_UNKNOWN;
     const char *sec = "SEC";
+    const char *grade = "B";
     AuditRisk risk = RISK_OK;
     bool localMac = false;
     bool hidden = false;
+    bool wpsEnabled = false;
+    bool tkipEnabled = false;
+    bool wepEnabled = false;
+    bool mixedMode = false;
     bool evilTwinSuspect = false;
     bool diyApAlert = false;
     uint8_t sameSsidCount = 1;
 };
+
+bool isTkipCipher(wifi_cipher_type_t c) {
+    return c == WIFI_CIPHER_TYPE_TKIP || c == WIFI_CIPHER_TYPE_TKIP_CCMP;
+}
+
+bool isWepCipher(wifi_cipher_type_t c) {
+    return c == WIFI_CIPHER_TYPE_WEP40 || c == WIFI_CIPHER_TYPE_WEP104;
+}
+
+const char *auditCipherShort(wifi_cipher_type_t c) {
+    switch (c) {
+        case WIFI_CIPHER_TYPE_NONE: return "NONE";
+        case WIFI_CIPHER_TYPE_WEP40: return "WEP40";
+        case WIFI_CIPHER_TYPE_WEP104: return "WEP104";
+        case WIFI_CIPHER_TYPE_TKIP: return "TKIP";
+        case WIFI_CIPHER_TYPE_CCMP: return "AES";
+        case WIFI_CIPHER_TYPE_TKIP_CCMP: return "TKIP+AES";
+        case WIFI_CIPHER_TYPE_GCMP: return "GCMP";
+        case WIFI_CIPHER_TYPE_GCMP256: return "GCMP256";
+        case WIFI_CIPHER_TYPE_SMS4: return "SMS4";
+        default: return "?";
+    }
+}
 
 int secTier(wifi_auth_mode_t m) {
     switch (m) {
         case WIFI_AUTH_OPEN: return 0;
         case WIFI_AUTH_WEP: return 1;
         case WIFI_AUTH_WPA_PSK: return 2;
+        case WIFI_AUTH_WPA_ENTERPRISE: return 2;
         case WIFI_AUTH_WPA_WPA2_PSK: return 3;
+        case WIFI_AUTH_OWE: return 4;
         case WIFI_AUTH_WPA2_PSK: return 4;
-        case WIFI_AUTH_WPA2_WPA3_PSK:
-        case WIFI_AUTH_WPA3_PSK: return 5;
-        case WIFI_AUTH_WPA2_ENTERPRISE:
-        case WIFI_AUTH_WPA3_ENT_192: return 6;
+        case WIFI_AUTH_WPA2_WPA3_PSK: return 5;
+        case WIFI_AUTH_WPA3_PSK: return 6;
+        case WIFI_AUTH_WPA2_ENTERPRISE: return 6;
+        case WIFI_AUTH_WPA2_WPA3_ENTERPRISE: return 7;
+        case WIFI_AUTH_WPA3_ENTERPRISE:
+        case WIFI_AUTH_WPA3_ENT_192: return 8;
         default: return 4;
     }
 }
@@ -385,15 +419,33 @@ const char *auditSecLabel(wifi_auth_mode_t m) {
     switch (m) {
         case WIFI_AUTH_OPEN: return "OPEN";
         case WIFI_AUTH_WEP: return "WEP";
-        case WIFI_AUTH_WPA_PSK: return "WPA";
+        case WIFI_AUTH_WPA_PSK: return "WPA1";
         case WIFI_AUTH_WPA2_PSK: return "WPA2";
-        case WIFI_AUTH_WPA_WPA2_PSK: return "WPA/2";
-        case WIFI_AUTH_WPA2_ENTERPRISE: return "802.1X";
-        case WIFI_AUTH_WPA3_PSK: return "WPA3";
-        case WIFI_AUTH_WPA2_WPA3_PSK: return "WPA2/3";
-        case WIFI_AUTH_WPA3_ENT_192: return "WPA3-E";
+        case WIFI_AUTH_WPA_WPA2_PSK: return "WPA/WPA2";
+        case WIFI_AUTH_WPA_ENTERPRISE: return "WPA-ENT";
+        case WIFI_AUTH_WPA2_ENTERPRISE: return "WPA2-ENT";
+        case WIFI_AUTH_WPA3_PSK: return "WPA3-SAE";
+        case WIFI_AUTH_WPA2_WPA3_PSK: return "WPA2/3-MIX";
+        case WIFI_AUTH_OWE: return "OWE";
+        case WIFI_AUTH_WPA2_WPA3_ENTERPRISE: return "WPA2/3-E";
+        case WIFI_AUTH_WPA3_ENTERPRISE: return "WPA3-ENT";
+        case WIFI_AUTH_WPA3_ENT_192: return "WPA3-192";
         default: return "SEC";
     }
+}
+
+const char *auditGrade(const AuditAp &ap) {
+    if (ap.evilTwinSuspect || ap.diyApAlert || ap.auth == WIFI_AUTH_OPEN || ap.wepEnabled) return "F";
+    if (ap.auth == WIFI_AUTH_WPA_PSK || ap.tkipEnabled) return "D";
+    if (ap.auth == WIFI_AUTH_WPA_WPA2_PSK || ap.auth == WIFI_AUTH_WPA_ENTERPRISE) return "C";
+    if (ap.auth == WIFI_AUTH_WPA2_WPA3_PSK) return ap.wpsEnabled ? "C+" : "B";
+    if (ap.auth == WIFI_AUTH_WPA2_PSK) return ap.wpsEnabled ? "B-" : "B+";
+    if (ap.auth == WIFI_AUTH_OWE) return "B+";
+    if (ap.auth == WIFI_AUTH_WPA2_ENTERPRISE || ap.auth == WIFI_AUTH_WPA2_WPA3_ENTERPRISE) return "A";
+    if (ap.auth == WIFI_AUTH_WPA3_PSK || ap.auth == WIFI_AUTH_WPA3_ENTERPRISE || ap.auth == WIFI_AUTH_WPA3_ENT_192) {
+        return ap.wpsEnabled ? "A-" : "A+";
+    }
+    return "B";
 }
 
 const char *auditRiskName(AuditRisk r) {
@@ -403,24 +455,37 @@ const char *auditRiskName(AuditRisk r) {
 }
 
 String auditRiskReason(const AuditAp &ap) {
-    if (ap.evilTwinSuspect) return "HIGH: EVIL TWIN? (SEC MISMATCH)";
-    if (ap.diyApAlert) return "HIGH: DIY ESP/PI ROGUE CLONE?";
-    if (ap.auth == WIFI_AUTH_OPEN) return "HIGH: OPEN (UNENCRYPTED)";
-    if (ap.auth == WIFI_AUTH_WEP) return "HIGH: WEP (BROKEN CIPHER)";
-    if (ap.auth == WIFI_AUTH_WPA_PSK) return "MED: LEGACY WPA (TKIP)";
-    if (ap.auth == WIFI_AUTH_WPA_WPA2_PSK) return "MED: WPA/WPA2 MIXED";
-    if (ap.hidden) return "MED: HIDDEN SSID";
-    if (ap.sameSsidCount > 1) return "OK: MULTI-AP ROAM (" + String(ap.sameSsidCount) + ")";
-    return "OK: MODERN ENCRYPTION";
+    if (ap.evilTwinSuspect) return "EVIL TWIN? (SEC MISMATCH)";
+    if (ap.diyApAlert) return "DIY ESP/PI ROGUE CLONE?";
+    if (ap.auth == WIFI_AUTH_OPEN) return "OPEN (NO ENCRYPTION)";
+    if (ap.wepEnabled) return "WEP (RC4 BROKEN)";
+    if (ap.tkipEnabled) return "TKIP CIPHER ENABLED!";
+    if (ap.auth == WIFI_AUTH_WPA_PSK) return "LEGACY WPA1 DEPRECATED";
+    if (ap.auth == WIFI_AUTH_WPA_WPA2_PSK) return "WPA/WPA2 MIXED (LEGACY)";
+    if (ap.auth == WIFI_AUTH_WPA2_WPA3_PSK) return "WPA2/3 MIXED (DOWNGRADE)";
+    if (ap.wpsEnabled) return "WPS ON (PIN BRUTE RISK)";
+    if (ap.hidden) return "HIDDEN SSID";
+    if (ap.auth == WIFI_AUTH_WPA3_PSK || ap.auth == WIFI_AUTH_WPA3_ENTERPRISE || ap.auth == WIFI_AUTH_WPA3_ENT_192) {
+        return "WPA3 + MANDATORY PMF";
+    }
+    if (ap.sameSsidCount > 1) return "MULTI-AP ROAM (" + String(ap.sameSsidCount) + ")";
+    return "AES-CCMP OK";
 }
 
 String auditRemediationBadge(const AuditAp &ap) {
     if (ap.evilTwinSuspect) return "VERIFY BSSID - POSSIBLE EVIL TWIN";
     if (ap.diyApAlert) return "CHECK UNAUTHORIZED ESP/PI AP";
     if (ap.auth == WIFI_AUTH_OPEN) return "ENABLE WPA2/WPA3 OR 802.1X";
-    if (ap.auth == WIFI_AUTH_WEP) return "DECOMMISSION WEP IMMEDIATELY";
-    if (ap.auth == WIFI_AUTH_WPA_PSK || ap.auth == WIFI_AUTH_WPA_WPA2_PSK) return "DISABLE TKIP - ENFORCE WPA2-AES";
+    if (ap.wepEnabled) return "DECOMMISSION WEP IMMEDIATELY";
+    if (ap.tkipEnabled || ap.auth == WIFI_AUTH_WPA_PSK || ap.auth == WIFI_AUTH_WPA_WPA2_PSK) {
+        return "DISABLE TKIP - ENFORCE AES-CCMP";
+    }
+    if (ap.auth == WIFI_AUTH_WPA2_WPA3_PSK) return "MOVE TO WPA3-ONLY + MANDATORY PMF";
+    if (ap.wpsEnabled) return "DISABLE WPS IN AP ADMIN PANEL";
     if (ap.hidden) return "HIDDEN SSID DOES NOT ADD SECURITY";
+    if (ap.auth == WIFI_AUTH_WPA3_PSK || ap.auth == WIFI_AUTH_WPA3_ENTERPRISE || ap.auth == WIFI_AUTH_WPA3_ENT_192) {
+        return "STRONG POSTURE: WPA3 + 802.11w PMF";
+    }
     return "GOOD: VERIFY 802.11w PMF ENABLED";
 }
 
@@ -509,6 +574,18 @@ void runWifiSurveyLab() {
             if (ap.ch >= 1 && ap.ch <= 14) { chCounts[ap.ch]++; }
             ap.auth = static_cast<wifi_auth_mode_t>(WiFi.encryptionType(i));
             ap.sec = auditSecLabel(ap.auth);
+
+            // Inspect full passive beacon RSN/WPA cipher + WPS flags directly from ESP-IDF scan record.
+            const auto *rec = static_cast<const wifi_ap_record_t *>(WiFi.getScanInfoByIndex(i));
+            if (rec != nullptr) {
+                ap.pairwise = rec->pairwise_cipher;
+                ap.group = rec->group_cipher;
+                ap.wpsEnabled = (rec->wps != 0);
+            }
+            ap.tkipEnabled = isTkipCipher(ap.pairwise) || isTkipCipher(ap.group);
+            ap.wepEnabled = (ap.auth == WIFI_AUTH_WEP) || isWepCipher(ap.pairwise) || isWepCipher(ap.group);
+            ap.mixedMode = (ap.auth == WIFI_AUTH_WPA_WPA2_PSK) || (ap.auth == WIFI_AUTH_WPA2_WPA3_PSK) ||
+                           (ap.auth == WIFI_AUTH_WPA2_WPA3_ENTERPRISE);
             aps.push_back(ap);
         }
         WiFi.scanDelete();
@@ -541,15 +618,18 @@ void runWifiSurveyLab() {
             if (count > 1 && selfDiy && hasNonDiy) { aps[i].diyApAlert = true; }
         }
 
-        // Assign security risk tier per AP
+        // Assign security risk tier & cryptographic grade per AP
         for (auto &ap : aps) {
-            if (ap.evilTwinSuspect || ap.diyApAlert || ap.auth == WIFI_AUTH_OPEN || ap.auth == WIFI_AUTH_WEP) {
+            if (ap.evilTwinSuspect || ap.diyApAlert || ap.auth == WIFI_AUTH_OPEN || ap.wepEnabled ||
+                ap.tkipEnabled) {
                 ap.risk = RISK_HIGH;
-            } else if (ap.auth == WIFI_AUTH_WPA_PSK || ap.auth == WIFI_AUTH_WPA_WPA2_PSK || ap.hidden) {
+            } else if (ap.auth == WIFI_AUTH_WPA_PSK || ap.auth == WIFI_AUTH_WPA_WPA2_PSK ||
+                       ap.auth == WIFI_AUTH_WPA2_WPA3_PSK || ap.wpsEnabled || ap.hidden) {
                 ap.risk = RISK_MED;
             } else {
                 ap.risk = RISK_OK;
             }
+            ap.grade = auditGrade(ap);
         }
 
         // Sort: HIGH risk first, then MED, then OK; strongest RSSI first within each tier.
@@ -580,22 +660,41 @@ void runWifiSurveyLab() {
         }
 
         uint8_t hiCount = 0, medCount = 0, okCount = 0;
-        uint8_t openCount = 0, legacyCount = 0, entCount = 0, hidCount = 0, twinCount = 0;
+        uint8_t openCount = 0, wepCount = 0, wpa1Count = 0, wpa12Count = 0;
+        uint8_t wpa2Count = 0, wpa23Count = 0, wpa3Count = 0, entCount = 0;
+        uint8_t tkipCount = 0, wpsCount = 0, hidCount = 0, twinCount = 0;
         for (const auto &ap : aps) {
             if (ap.risk == RISK_HIGH) ++hiCount;
             else if (ap.risk == RISK_MED) ++medCount;
             else ++okCount;
             if (ap.auth == WIFI_AUTH_OPEN) ++openCount;
-            if (ap.auth == WIFI_AUTH_WEP || ap.auth == WIFI_AUTH_WPA_PSK) ++legacyCount;
-            if (ap.auth == WIFI_AUTH_WPA2_ENTERPRISE || ap.auth == WIFI_AUTH_WPA3_ENT_192) ++entCount;
+            if (ap.wepEnabled) ++wepCount;
+            if (ap.auth == WIFI_AUTH_WPA_PSK) ++wpa1Count;
+            if (ap.auth == WIFI_AUTH_WPA_WPA2_PSK) ++wpa12Count;
+            if (ap.auth == WIFI_AUTH_WPA2_PSK) ++wpa2Count;
+            if (ap.auth == WIFI_AUTH_WPA2_WPA3_PSK) ++wpa23Count;
+            if (ap.auth == WIFI_AUTH_WPA3_PSK) ++wpa3Count;
+            if (ap.auth == WIFI_AUTH_WPA_ENTERPRISE || ap.auth == WIFI_AUTH_WPA2_ENTERPRISE ||
+                ap.auth == WIFI_AUTH_WPA2_WPA3_ENTERPRISE || ap.auth == WIFI_AUTH_WPA3_ENTERPRISE ||
+                ap.auth == WIFI_AUTH_WPA3_ENT_192) {
+                ++entCount;
+            }
+            if (ap.tkipEnabled) ++tkipCount;
+            if (ap.wpsEnabled) ++wpsCount;
             if (ap.hidden) ++hidCount;
             if (ap.evilTwinSuspect || ap.diyApAlert) ++twinCount;
         }
         const int bestCh = computeRecommendedChannel(chCounts);
+        const char *airGrade =
+            (twinCount > 0 || openCount > 0 || wepCount > 0) ? "D/F (CRITICAL)"
+            : (tkipCount > 0 || wpa1Count > 0)               ? "C- (TKIP/WPA1)"
+            : (wpa23Count > 0 || wpsCount > 0)               ? "B (MIXED/WPS)"
+            : (wpa3Count > 0 || entCount > 0)                ? "A (MODERN)"
+                                                             : "B+ (WPA2-AES)";
 
         bool needRescan = false;
         std::vector<Option> menuOpts;
-        menuOpts.reserve(aps.size() + 4);
+        menuOpts.reserve(aps.size() + 5);
 
         const String summaryLabel =
             "[!] Audit Summary (H:" + String(hiCount) + " M:" + String(medCount) + ")";
@@ -604,19 +703,38 @@ void runWifiSurveyLab() {
              [&]() {
                  const String badge =
                      (hiCount > 0)    ? "ACTION: REVIEW HIGH-RISK APs"
-                     : (medCount > 0) ? "WARN: LEGACY / HIDDEN APs"
+                     : (medCount > 0) ? "WARN: MIXED / WPS / HIDDEN"
                                       : "CAMPUS AIRSPACE HEALTHY";
                  showTelemetryScreen(
                      "WIFI SECURITY AUDIT (0 TX)",
                      {
                          {"APS :", String(aps.size()) + " (802.1X:" + String(entCount) + " Hid:" + String(hidCount) + ")"},
                          {"RISK:", "HIGH:" + String(hiCount) + " MED:" + String(medCount) + " OK:" + String(okCount)},
-                         {"TWIN:", twinCount > 0 ? (String(twinCount) + " ROGUE/MISMATCH ALERT!") : "None detected"},
-                         {"OPEN:", String(openCount) + " open / " + String(legacyCount) + " WEP-WPA"},
+                         {"TWIN:", twinCount > 0 ? (String(twinCount) + " ROGUE/MISMATCH!") : "None detected"},
+                         {"WEAK:", "Open:" + String(openCount) + " WEP:" + String(wepCount) + " TKIP:" + String(tkipCount)},
                          {"BEST:", "Cleanest 2.4G: CH " + String(bestCh)},
-                         {"MODE:", "Passive 0-TX Audit Ready"},
+                         {"GRAD:", String(airGrade)},
                      },
                      badge,
+                     "Tap screen or OK to return"
+                 );
+             }}
+        );
+
+        menuOpts.push_back(
+            {"[?] Protocol & Cipher Matrix",
+             [&]() {
+                 showTelemetryScreen(
+                     "PROTOCOL & CIPHER MATRIX",
+                     {
+                         {"OPEN:", String(openCount) + " Open | " + String(wepCount) + " WEP (Broken)"},
+                         {"WPA1:", String(wpa1Count + wpa12Count) + " WPA/1-2 | " + String(tkipCount) + " TKIP!"},
+                         {"WPA2:", String(wpa2Count) + " PSK | " + String(entCount) + " 802.1X Ent"},
+                         {"MIX3:", String(wpa23Count) + " WPA2/3 Mixed | " + String(wpa3Count) + " WPA3"},
+                         {"FLAG:", String(wpsCount) + " WPS-ON | " + String(twinCount) + " EvilTwin"},
+                         {"GRAD:", "Airspace: " + String(airGrade)},
+                     },
+                     "PASSIVE 0-TX RSN/WPA BEACON AUDIT",
                      "Tap screen or OK to return"
                  );
              }}
@@ -635,11 +753,21 @@ void runWifiSurveyLab() {
                  sum["med_risk"] = medCount;
                  sum["ok_risk"] = okCount;
                  sum["evil_twin_alerts"] = twinCount;
-                 sum["open_count"] = openCount;
-                 sum["legacy_wep_wpa"] = legacyCount;
-                 sum["enterprise_8021x"] = entCount;
-                 sum["hidden_count"] = hidCount;
+                 sum["airspace_grade"] = airGrade;
                  sum["recommended_ch_24g"] = bestCh;
+
+                 JsonObject proto = doc["protocol_breakdown"].to<JsonObject>();
+                 proto["open"] = openCount;
+                 proto["wep"] = wepCount;
+                 proto["wpa1"] = wpa1Count;
+                 proto["wpa_wpa2_mixed"] = wpa12Count;
+                 proto["wpa2_psk"] = wpa2Count;
+                 proto["wpa2_wpa3_mixed"] = wpa23Count;
+                 proto["wpa3_sae"] = wpa3Count;
+                 proto["enterprise_8021x"] = entCount;
+                 proto["tkip_cipher_enabled"] = tkipCount;
+                 proto["wps_enabled"] = wpsCount;
+                 proto["hidden_ssid"] = hidCount;
 
                  JsonArray arr = doc["aps"].to<JsonArray>();
                  for (const auto &ap : aps) {
@@ -650,8 +778,16 @@ void runWifiSurveyLab() {
                      o["local_mac"] = ap.localMac;
                      o["ch"] = ap.ch;
                      o["rssi"] = ap.rssi;
-                     o["security"] = ap.sec;
+                     o["auth_mode"] = ap.sec;
+                     o["pairwise_cipher"] = auditCipherShort(ap.pairwise);
+                     o["group_cipher"] = auditCipherShort(ap.group);
+                     o["tkip_enabled"] = ap.tkipEnabled;
+                     o["wep_enabled"] = ap.wepEnabled;
+                     o["mixed_mode"] = ap.mixedMode;
+                     o["wps_enabled"] = ap.wpsEnabled;
+                     o["grade"] = ap.grade;
                      o["risk"] = auditRiskName(ap.risk);
+                     o["finding"] = auditRiskReason(ap);
                      if (ap.evilTwinSuspect) o["evil_twin_suspect"] = true;
                      if (ap.diyApAlert) o["diy_rogue_suspect"] = true;
                      if (ap.sameSsidCount > 1) o["same_ssid_bssids"] = ap.sameSsidCount;
@@ -700,21 +836,26 @@ void runWifiSurveyLab() {
         for (size_t i = 0; i < aps.size(); ++i) {
             const AuditAp &ap = aps[i];
             const char *tag = (ap.risk == RISK_HIGH) ? "[!]" : (ap.risk == RISK_MED) ? "[~]" : "[+]";
-            String row = String(tag) + ap.ssid.substring(0, 10) + " " + String(ap.rssi) + " c" + String(ap.ch);
+            String row =
+                String(tag) + ap.ssid.substring(0, 9) + " " + String(ap.grade) + " " + String(ap.sec).substring(0, 6);
             menuOpts.push_back(
                 {row.c_str(),
                  [ap]() {
                      String vendStr = String(ap.vendor);
-                     if (ap.localMac && vendStr != "Local/Virt MAC") { vendStr += " (Virt)"; }
+                     if (ap.localMac && vendStr != "Local/Virt MAC") { vendStr += "(V)"; }
+                     String ciphStr =
+                         "U:" + String(auditCipherShort(ap.pairwise)) + " G:" + String(auditCipherShort(ap.group));
+                     if (ap.tkipEnabled) ciphStr += " [TKIP!]";
+                     else if (ap.wepEnabled) ciphStr += " [WEP!]";
                      showTelemetryScreen(
                          "EYE OF RA // AP AUDIT",
                          {
                              {"SSID:", ap.ssid},
-                             {"MAC :", ap.bssid},
-                             {"VEND:", vendStr},
-                             {"RF  :", "CH " + String(ap.ch) + " | " + String(ap.rssi) + " dBm"},
-                             {"SEC :", String(ap.sec) + (ap.sameSsidCount > 1 ? (" (x" + String(ap.sameSsidCount) + " APs)") : "")},
-                             {"RISK:", auditRiskReason(ap)},
+                             {"AUTH:", String(ap.sec) + " | Grade " + String(ap.grade)},
+                             {"CIPH:", ciphStr},
+                             {"FLAG:", String(ap.wpsEnabled ? "WPS:ON! | " : "WPS:OFF | ") + "CH" + String(ap.ch) + " " + String(ap.rssi) + "dB"},
+                             {"VEND:", vendStr + " " + ap.bssid.substring(9)},
+                             {"FIND:", auditRiskReason(ap)},
                          },
                          auditRemediationBadge(ap),
                          "Tap screen or OK to return"
