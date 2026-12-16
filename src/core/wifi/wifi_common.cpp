@@ -11,13 +11,76 @@
 #include "esp_wifi.h"
 #include "modules/ble/ble_common.h"
 #include <Network.h>
+#include <algorithm>
 #include <array>
 #include <esp_event.h>
 #include <esp_netif.h>
 #include <globals.h>
 
+extern bool showHiddenNetworks;
+
 static TaskHandle_t timezoneTaskHandle = NULL;
 static bool wifiTransitioning = false;
+static bool s_lastConnectCancelled = false;
+
+static bool wifiMenuNeedsPaging(size_t itemCount) {
+    const int listTop = (STATUS_BAR_HEIGHT - 2) + 18 + 4;
+    const int listBottom = tftHeight - BORDER_OFFSET_FROM_SCREEN_EDGE - 3;
+    const int listH = listBottom - listTop;
+    const int maxRows = (listH >= 145) ? 5 : 4;
+    return static_cast<int>(itemCount) > maxRows;
+}
+
+static const char *wifiAuthShortTag(int encryptionType) {
+    switch (encryptionType) {
+        case WIFI_AUTH_OPEN: return "OPN";
+        case WIFI_AUTH_WEP: return "WEP";
+        case WIFI_AUTH_WPA_PSK: return "WPA";
+        case WIFI_AUTH_WPA2_PSK: return "WP2";
+        case WIFI_AUTH_WPA_WPA2_PSK: return "W12";
+        case WIFI_AUTH_WPA2_ENTERPRISE: return "ENT";
+        case WIFI_AUTH_WPA3_PSK: return "WP3";
+        case WIFI_AUTH_WPA2_WPA3_PSK: return "W23";
+        default: return "SEC";
+    }
+}
+
+static String formatWifiScanLabel(
+    const String &ssid, int encryptionType, int32_t rssi, int32_t ch, bool hasPaging
+) {
+    const int screenW = tftWidth;
+    const int innerW = screenW - 2 * (BORDER_OFFSET_FROM_SCREEN_EDGE + 4);
+    const int cardW = hasPaging ? (innerW - 20) : innerW;
+    // Match drawSubmenu()'s selected-row budget (20px left chevron + 28px right OK badge)
+    // so RSSI/channel never clip on 240px Portrait or 320px Landscape.
+    int maxCols = (cardW - 48) / (LW * FM);
+    if (maxCols < 10) maxCols = 10;
+
+    const String prefix = (encryptionType == WIFI_AUTH_OPEN) ? "" : "#";
+    String suffix;
+    if (maxCols >= 24) {
+        // Wide displays (>= 400px): "#SSID -52 WP2 c11"
+        suffix = " " + String(rssi) + " " + wifiAuthShortTag(encryptionType) + " c" + String(ch);
+    } else if (maxCols >= 17) {
+        // 320px Landscape (maxCols = 19..21): "#MyHomeNe.. -52 c11"
+        suffix = " " + String(rssi) + " c" + String(ch);
+    } else {
+        // 240px Portrait (maxCols = 12..14): "#MyHom.. -52"
+        suffix = " " + String(rssi);
+    }
+
+    String name = ssid.length() > 0 ? ssid : "<Hidden>";
+    int avail = maxCols - static_cast<int>(prefix.length()) - static_cast<int>(suffix.length());
+    if (avail < 3) avail = 3;
+    if (static_cast<int>(name.length()) > avail) {
+        if (avail >= 4) {
+            name = name.substring(0, avail - 2) + "..";
+        } else {
+            name = name.substring(0, avail);
+        }
+    }
+    return prefix + name + suffix;
+}
 
 esp_err_t wifiRawTx(wifi_interface_t ifx, const void *frame, int len, uint8_t retries) {
     if (frame == nullptr || len <= 0) { return ESP_ERR_INVALID_ARG; }
@@ -65,13 +128,19 @@ bool _wifiConnect(const String &ssid, int encryption, int32_t channel, const uin
     bool retry = false;
 
     while (!connected) {
+        if (s_lastConnectCancelled) {
+            wifiDisconnect();
+            return false;
+        }
+
         wakeUpScreen();
 
-        options = {
+        retry = false;
+        std::vector<Option> retryOptions = {
             {"Retry",  [&]() { retry = true; } },
             {"Cancel", [&]() { retry = false; }},
         };
-        loopOptions(options);
+        loopOptions(retryOptions);
 
         if (!retry) {
             wifiDisconnect();
@@ -102,41 +171,71 @@ bool _wifiConnect(const String &ssid, int encryption, int32_t channel, const uin
 }
 
 bool _connectToWifiNetwork(const String &ssid, const String &pwd, int32_t channel, const uint8_t *bssid) {
+    s_lastConnectCancelled = false;
+
     if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
         if (BLEConnected) {
             displayWarning("Board with no PSRAM, closing BLE Stack");
-            vTaskDelay(700 / portTICK_PERIOD_MS);
+            vTaskDelay(pdMS_TO_TICKS(700));
         }
         stopBLEStack();
-        vTaskDelay(300 / portTICK_PERIOD_MS);
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
+
+    if (WiFi.getMode() == WIFI_MODE_NULL && !radioHasMemForWifi()) {
+        displayError("Low RAM: free BLE/SD first", true);
+        return false;
     }
 
     RAM_LOG("wifi pre-mode"); // Wi-Fi is already up from the menu scan by this point
     drawMainBorderWithTitle("WiFi Connect");
+    printCenterFootnote("ESC to cancel");
     padprintln("");
-    padprint("Connecting to: " + ssid + ".");
+    padprintln("Connecting to:");
+    padprintln(ssid);
+    padprint("Waiting");
     WiFi.mode(WIFI_MODE_STA);
     RAM_LOG("wifi post-mode");
-    vTaskDelay(10 / portTICK_PERIOD_MS);
+    vTaskDelay(pdMS_TO_TICKS(10));
     WiFi.begin(ssid.c_str(), pwd.length() > 0 ? pwd.c_str() : NULL, channel, bssid);
 
-    int i = 1;
-    while (!WiFi.isConnected()) {
-        if (tft.getCursorX() >= tftWidth - 12) {
-            padprintln("");
-            padprint("");
-        }
-        tft.print(".");
-        Serial.print(".");
+    // Drain any stale EscPress from the previous menu/keyboard screen.
+    (void)check(EscPress);
 
-        if (i > 20) {
+    constexpr uint32_t kConnectTimeoutMs = 10000;
+    constexpr uint32_t kDotIntervalMs = 500;
+    constexpr uint32_t kPollIntervalMs = 25;
+    const uint32_t startMs = millis();
+    uint32_t lastDotMs = startMs;
+
+    while (!WiFi.isConnected()) {
+        if (check(EscPress)) {
+            s_lastConnectCancelled = true;
+            WiFi.disconnect(false, false);
+            Serial.println("\n[WiFi] Connect cancelled");
+            displayWarning("Connect Cancelled");
+            vTaskDelay(pdMS_TO_TICKS(350));
+            return false;
+        }
+
+        const uint32_t now = millis();
+        if (now - startMs >= kConnectTimeoutMs) {
             displayError("Wifi Offline");
-            vTaskDelay(500 / portTICK_RATE_MS);
+            vTaskDelay(pdMS_TO_TICKS(500));
             break;
         }
 
-        vTaskDelay(500 / portTICK_RATE_MS);
-        i++;
+        if (now - lastDotMs >= kDotIntervalMs) {
+            lastDotMs = now;
+            if (tft.getCursorX() >= tftWidth - BORDER_PAD_X - (LW * FP)) {
+                padprintln("");
+                padprint("");
+            }
+            tft.print(".");
+            Serial.print(".");
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(kPollIntervalMs));
     }
 
     return WiFi.isConnected();
@@ -238,74 +337,93 @@ bool wifiConnectMenu(wifi_mode_t mode) {
 
             bool refresh_scan = false;
             do {
+                refresh_scan = false;
                 displayTextLine("Scanning..");
-                nets = WiFi.scanNetworks();
+                nets = WiFi.scanNetworks(false, showHiddenNetworks);
 
                 String selSsid = "";
                 int selEnc = 0;
                 int32_t selCh = 0;
                 uint8_t selBssid[6] = {0};
+                bool selNet = false;
                 bool selHidden = false;
+                bool selRescan = false;
 
-                options = {};
-                for (int i = 0; i < nets; i++) {
-                    if (options.size() < 250) {
-                        String ssid = WiFi.SSID(i);
-                        int encryptionType = WiFi.encryptionType(i);
-                        int32_t rssi = WiFi.RSSI(i);
-                        int32_t ch = WiFi.channel(i);
-                        uint8_t *bssidPtr = WiFi.BSSID(i);
-                        std::array<uint8_t, 6> bssidArr;
-                        if (bssidPtr) memcpy(bssidArr.data(), bssidPtr, 6);
-
-                        // Check if the network is secured
-                        String encryptionPrefix = (encryptionType == WIFI_AUTH_OPEN) ? "" : "#";
-                        String encryptionTypeStr;
-                        switch (encryptionType) {
-                            case WIFI_AUTH_OPEN: encryptionTypeStr = "Open"; break;
-                            case WIFI_AUTH_WEP: encryptionTypeStr = "WEP"; break;
-                            case WIFI_AUTH_WPA_PSK: encryptionTypeStr = "WPA/PSK"; break;
-                            case WIFI_AUTH_WPA2_PSK: encryptionTypeStr = "WPA2/PSK"; break;
-                            case WIFI_AUTH_WPA_WPA2_PSK: encryptionTypeStr = "WPA/WPA2/PSK"; break;
-                            case WIFI_AUTH_WPA2_ENTERPRISE: encryptionTypeStr = "WPA2/Enterprise"; break;
-                            case WIFI_AUTH_WPA3_PSK: encryptionTypeStr = "WPA3/PSK"; break;
-                            case WIFI_AUTH_WPA2_WPA3_PSK: encryptionTypeStr = "WPA2/WPA3/PSK"; break;
-                            default: encryptionTypeStr = "Unknown"; break;
-                        }
-
-                        String optionText = encryptionPrefix + ssid + "(" + String(rssi) + "|" +
-                                            encryptionTypeStr + "|ch." + String(ch) + ")";
-
-                        options.push_back(
-                            {optionText.c_str(),
-                             [&selSsid, &selEnc, &selCh, &selBssid, ssid, encryptionType, ch, bssidArr]() {
-                                 selSsid = ssid;
-                                 selEnc = encryptionType;
-                                 selCh = ch;
-                                 memcpy(selBssid, bssidArr.data(), 6);
-                             }}
-                        );
+                struct ScanEntry {
+                    int idx;
+                    int32_t rssi;
+                };
+                std::vector<ScanEntry> sortedNets;
+                if (nets > 0) {
+                    const int count = (nets > 250) ? 250 : nets;
+                    sortedNets.reserve(static_cast<size_t>(count));
+                    for (int i = 0; i < count; ++i) {
+                        sortedNets.push_back({i, WiFi.RSSI(i)});
                     }
+                    std::sort(
+                        sortedNets.begin(),
+                        sortedNets.end(),
+                        [](const ScanEntry &a, const ScanEntry &b) {
+                            if (a.rssi != b.rssi) return a.rssi > b.rssi; // strongest RSSI first
+                            return a.idx < b.idx;
+                        }
+                    );
+                }
+
+                // Local vector avoids mutating global options.
+                std::vector<Option> scanOptions;
+                const size_t totalItems = sortedNets.size() + 3; // APs + Rescan + Hidden SSID + Main Menu
+                scanOptions.reserve(totalItems);
+                const bool hasPaging = wifiMenuNeedsPaging(totalItems);
+
+                for (const auto &entry : sortedNets) {
+                    const int i = entry.idx;
+                    String ssid = WiFi.SSID(i);
+                    int encryptionType = WiFi.encryptionType(i);
+                    int32_t rssi = entry.rssi;
+                    int32_t ch = WiFi.channel(i);
+                    uint8_t *bssidPtr = WiFi.BSSID(i);
+                    std::array<uint8_t, 6> bssidArr{};
+                    if (bssidPtr) memcpy(bssidArr.data(), bssidPtr, 6);
+
+                    String optionText = formatWifiScanLabel(ssid, encryptionType, rssi, ch, hasPaging);
+
+                    scanOptions.push_back(
+                        {optionText,
+                         [&selSsid, &selEnc, &selCh, &selBssid, &selNet, ssid, encryptionType, ch, bssidArr]() {
+                             selSsid = ssid;
+                             selEnc = encryptionType;
+                             selCh = ch;
+                             memcpy(selBssid, bssidArr.data(), 6);
+                             selNet = true;
+                         }}
+                    );
                 }
                 WiFi.scanDelete();
-                options.push_back({"Hidden SSID", [&selHidden]() { selHidden = true; }});
-                addOptionToMainMenu();
 
-                loopOptions(options);
-                options.clear();
+                scanOptions.push_back({"Rescan", [&selRescan]() { selRescan = true; }});
+                scanOptions.push_back({"Hidden SSID", [&selHidden]() { selHidden = true; }});
+                returnToMenu = false;
+                scanOptions.push_back({"Main Menu", backToMenu});
 
-                if (returnToMenu) {
+                String menuTitle = "WiFi (" + String(sortedNets.size()) + ")";
+                int picked = loopOptions(scanOptions, MENU_TYPE_SUBMENU, menuTitle.c_str());
+
+                if (returnToMenu || picked < 0) {
                     refresh_scan = false;
+                } else if (selRescan) {
+                    refresh_scan = true;
                 } else if (selHidden) {
                     String __ssid = keyboard("", 32, "Your SSID");
                     if (__ssid != "\x1B") _wifiConnect(__ssid.c_str(), 8);
                     refresh_scan = false;
-                } else if (selSsid != "") {
-                    _wifiConnect(selSsid, selEnc, selCh, selBssid);
-                    refresh_scan = false;
-                } else if (check(EscPress)) {
-                    refresh_scan = true;
-                } else {
+                } else if (selNet) {
+                    if (selSsid.length() == 0) {
+                        String __ssid = keyboard("", 32, "Hidden SSID");
+                        if (__ssid != "\x1B") _wifiConnect(__ssid, selEnc, selCh, selBssid);
+                    } else {
+                        _wifiConnect(selSsid, selEnc, selCh, selBssid);
+                    }
                     refresh_scan = false;
                 }
             } while (refresh_scan);
@@ -423,6 +541,7 @@ bool wifiConnecttoKnownNet(void) {
         if (password != "") {
             Serial.println("Connecting to: " + ssid);
             result = _connectToWifiNetwork(ssid, password);
+            if (s_lastConnectCancelled) break;
         }
         // Maybe it finds a known network and can't connect, then try the next
         // until it gets connected (or not)
@@ -431,6 +550,7 @@ bool wifiConnecttoKnownNet(void) {
             break;
         }
     }
+    WiFi.scanDelete();
     if (WiFi.isConnected()) {
         wifiConnected = true;
         wifiIP = WiFi.localIP().toString();

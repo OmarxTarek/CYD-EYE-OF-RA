@@ -165,20 +165,24 @@ void wsl_bypasser_send_raw_frame(const wifi_ap_record_t *ap_record, uint8_t chan
     memcpy(&deauth_frame[16], ap_record->bssid, 6);
 }
 
+static String clipAtkLine(const String &s, int maxChars) {
+    if (maxChars <= 3 || static_cast<int>(s.length()) <= maxChars) return s;
+    return s.substring(0, maxChars - 2) + "..";
+}
+
 void wifi_atk_info(const String &tssid, const String &mac, uint8_t channel) {
-    drawMainBorder();
-    tft.setTextColor(bruceConfig.priColor);
-    int rowStep = LH * FP + 10;
-    int row1Y = BORDER_PAD_Y + FM * LH + 4;
-    tft.drawCentreString("-=Information=-", tft.width() / 2, BORDER_PAD_Y, SMOOTH_FONT);
-    tft.drawString("AP: " + tssid, BORDER_PAD_X, row1Y);
-    tft.drawString("Channel: " + String(channel), BORDER_PAD_X, row1Y + rowStep);
-    tft.drawString(mac, BORDER_PAD_X, row1Y + 2 * rowStep);
-    tft.drawString(
-        "Press " + String(BTN_ALIAS) + " to act", BORDER_PAD_X, tftHeight - BORDER_PAD_X - LH * FP
-    );
-    vTaskDelay(200 / portTICK_PERIOD_MS);
-    SelPress = false;
+    drawMainBorderWithTitle("AP Info");
+    const int maxChars = (tftWidth - 2 * BORDER_PAD_X) / (LW * FP);
+    tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+    tft.setTextSize(FP);
+    padprintln("");
+    padprintln(clipAtkLine("AP: " + tssid, maxChars));
+    padprintln("Channel: " + String(channel));
+    padprintln(clipAtkLine("BSSID: " + mac, maxChars));
+    printCenterFootnote(String(BTN_ALIAS) + ": Act | ESC: Back");
+    vTaskDelay(pdMS_TO_TICKS(150));
+    (void)check(SelPress);
+    (void)check(EscPress);
 
     while (1) {
         if (check(SelPress)) {
@@ -189,7 +193,7 @@ void wifi_atk_info(const String &tssid, const String &mac, uint8_t channel) {
             returnToMenu = true;
             return;
         }
-        vTaskDelay(50 / portTICK_PERIOD_MS);
+        vTaskDelay(pdMS_TO_TICKS(30));
     }
 }
 
@@ -261,7 +265,7 @@ void wifi_atk_menu() {
     checkHeap("Wifi menu start");
 
     bool scanAtks = false;
-    options = {
+    std::vector<Option> atkOptions = {
         {"Target Atks",     [&]() { scanAtks = true; }     },
 #ifndef LITE_VERSION
         {"Karma Attack",    [=]() { karma_setup(); }       },
@@ -270,8 +274,11 @@ void wifi_atk_menu() {
         {"Deauth Flood",    [=]() { deauthFloodAttack(); } },
         {"Enhanced Deauth", [=]() { enhancedDeauthMenu(); }},
     };
-    addOptionToMainMenu();
-    loopOptions(options);
+    returnToMenu = false;
+    atkOptions.push_back({"Main Menu", backToMenu});
+    int picked = loopOptions(atkOptions, MENU_TYPE_SUBMENU, "WiFi Attacks");
+    if (picked < 0 || returnToMenu) scanAtks = false;
+
     if (scanAtks && !returnToMenu) {
         if (!wifi_atk_setWifi()) return;
     }
@@ -280,60 +287,53 @@ void wifi_atk_menu() {
         displayTextLine("Scanning..");
         nets = WiFi.scanNetworks(false, showHiddenNetworks);
         ap_records.clear();
-        options = {};
+
+        std::vector<Option> targetOptions;
+        if (nets > 0) targetOptions.reserve(static_cast<size_t>(nets) + 1);
         for (int i = 0; i < nets; i++) {
             wifi_ap_record_t record;
             memset(&record, 0, sizeof(record));
-            memcpy(record.bssid, WiFi.BSSID(i), 6);
+            uint8_t *bssidPtr = WiFi.BSSID(i);
+            if (bssidPtr != nullptr) { memcpy(record.bssid, bssidPtr, 6); }
             record.primary = static_cast<uint8_t>(WiFi.channel(i));
             record.authmode = static_cast<wifi_auth_mode_t>(WiFi.encryptionType(i));
-            if (strlen(WiFi.SSID(i).c_str()) > 0) {
-                strncpy((char *)record.ssid, WiFi.SSID(i).c_str(), sizeof(record.ssid) - 1);
+            String ssid = WiFi.SSID(i);
+            String bssidStr = WiFi.BSSIDstr(i);
+            if (ssid.length() > 0) {
+                strncpy((char *)record.ssid, ssid.c_str(), sizeof(record.ssid) - 1);
                 record.ssid[sizeof(record.ssid) - 1] = '\0';
             } else {
                 record.ssid[0] = '\0';
             }
 
+            const size_t recIdx = ap_records.size();
             ap_records.push_back(record);
 
-            String ssid = WiFi.SSID(i);
             int encryptionType = WiFi.encryptionType(i);
             int32_t rssi = WiFi.RSSI(i);
-            int32_t ch = WiFi.channel(i);
+            uint8_t chVal = static_cast<uint8_t>(WiFi.channel(i));
             String encryptionPrefix = (encryptionType == WIFI_AUTH_OPEN) ? "" : "#";
-            String encryptionTypeStr;
-            switch (encryptionType) {
-                case WIFI_AUTH_OPEN: encryptionTypeStr = "Open"; break;
-                case WIFI_AUTH_WEP: encryptionTypeStr = "WEP"; break;
-                case WIFI_AUTH_WPA_PSK: encryptionTypeStr = "WPA/PSK"; break;
-                case WIFI_AUTH_WPA2_PSK: encryptionTypeStr = "WPA2/PSK"; break;
-                case WIFI_AUTH_WPA_WPA2_PSK: encryptionTypeStr = "WPA/WPA2/PSK"; break;
-                case WIFI_AUTH_WPA2_ENTERPRISE: encryptionTypeStr = "WPA2/Enterprise"; break;
-                case WIFI_AUTH_WPA3_PSK: encryptionTypeStr = "WPA3/PSK"; break;
-                case WIFI_AUTH_WPA2_WPA3_PSK: encryptionTypeStr = "WPA2/WPA3/PSK"; break;
-                default: encryptionTypeStr = "Unknown"; break;
-            }
+            String displaySSID = ssid.length() > 0 ? ssid : ("<Hid> " + bssidStr.substring(9));
+            const int maxLabel = (tftWidth >= 280) ? 19 : 12;
+            String suffix = (tftWidth >= 280) ? (" " + String(rssi) + " c" + String(chVal))
+                                              : (" " + String(rssi));
+            int avail = maxLabel - static_cast<int>(encryptionPrefix.length()) - static_cast<int>(suffix.length());
+            if (avail < 4) avail = 4;
+            String optionText = encryptionPrefix + clipAtkLine(displaySSID, avail) + suffix;
 
-            String displaySSID = ssid;
-            if (displaySSID.length() == 0) { displaySSID = "<Hidden SSID> " + WiFi.BSSIDstr(i); }
-
-            String optionText = encryptionPrefix + displaySSID + " (" + String(rssi) + "|" +
-                                encryptionTypeStr + "|ch." + String(ch) + ")";
-
-            options.push_back({optionText.c_str(), [=]() {
-                                   ap_record = ap_records[i];
-                                   target_atk_menu(
-                                       WiFi.SSID(i).c_str(),
-                                       WiFi.BSSIDstr(i),
-                                       static_cast<uint8_t>(WiFi.channel(i))
-                                   );
-                               }});
+            targetOptions.push_back({optionText, [recIdx, ssid, bssidStr, chVal]() {
+                                         if (recIdx < ap_records.size()) {
+                                             ap_record = ap_records[recIdx];
+                                         }
+                                         target_atk_menu(ssid, bssidStr, chVal);
+                                     }});
         }
+        WiFi.scanDelete();
 
-        addOptionToMainMenu();
+        returnToMenu = false;
+        targetOptions.push_back({"Main Menu", backToMenu});
 
-        loopOptions(options);
-        options.clear();
+        loopOptions(targetOptions, MENU_TYPE_SUBMENU, "Select Target");
         ap_records.clear();
         ap_records.shrink_to_fit();
     }
@@ -347,6 +347,7 @@ void deauthFloodAttack() {
     if (!wifi_atk_setWifi()) return;
 
     int nets;
+    bool stopped = false;
 ScanNets:
     displayTextLine("Scanning..");
     nets = WiFi.scanNetworks(false, showHiddenNetworks);
@@ -354,16 +355,19 @@ ScanNets:
     for (int i = 0; i < nets; i++) {
         wifi_ap_record_t record;
         memset(&record, 0, sizeof(record));
-        memcpy(record.bssid, WiFi.BSSID(i), 6);
+        uint8_t *bssidPtr = WiFi.BSSID(i);
+        if (bssidPtr != nullptr) { memcpy(record.bssid, bssidPtr, 6); }
         record.primary = static_cast<uint8_t>(WiFi.channel(i));
-        if (strlen(WiFi.SSID(i).c_str()) > 0) {
-            strncpy((char *)record.ssid, WiFi.SSID(i).c_str(), sizeof(record.ssid) - 1);
+        String ssid = WiFi.SSID(i);
+        if (ssid.length() > 0) {
+            strncpy((char *)record.ssid, ssid.c_str(), sizeof(record.ssid) - 1);
             record.ssid[sizeof(record.ssid) - 1] = '\0';
         } else {
             record.ssid[0] = '\0';
         }
         ap_records.push_back(record);
     }
+    WiFi.scanDelete();
     memcpy(deauth_frame, deauth_frame_default, sizeof(deauth_frame_default));
 
     uint32_t lastTime = millis();
@@ -371,32 +375,76 @@ ScanNets:
     uint16_t count = 0;
     uint8_t channel = 0;
     esp_err_t lastTxErr = ESP_OK;
-    drawMainBorderWithTitle("Deauth Flood");
-    while (true) {
-        for (const auto &record : ap_records) {
-            channel = record.primary;
-            wsl_bypasser_send_raw_frame(&record, record.primary, _default_target);
-            tft.setCursor(10, tftHeight - 45);
-            tft.println("Channel " + String(record.primary) + "    ");
-            for (int i = 0; i < 100; i++) {
-                lastTxErr = send_raw_frame(deauth_frame, sizeof(deauth_frame_default));
-                count += 3;
-                if (EscPress) break;
-            }
-            if (EscPress) break;
+
+    const int contentW = tftWidth - 2 * BORDER_PAD_X;
+    const int maxChars = contentW / (LW * FP);
+    const int statusY = BORDER_PAD_Y + FM * LH + 8;
+    const int rowH = LH * FP + 6;
+
+    auto drawFloodStatus = [&](uint16_t fps, uint8_t chNow, esp_err_t errNow) {
+        tft.fillRect(BORDER_PAD_X, statusY, contentW, rowH * 4, bruceConfig.bgColor);
+        tft.setTextSize(FP);
+        tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+        tft.drawString(clipAtkLine("APs: " + String(ap_records.size()), maxChars), BORDER_PAD_X, statusY);
+        tft.drawString(
+            clipAtkLine("Channel: " + String(chNow), maxChars), BORDER_PAD_X, statusY + rowH
+        );
+        tft.drawString(
+            clipAtkLine("Frames: " + String(fps) + "/s", maxChars), BORDER_PAD_X, statusY + rowH * 2
+        );
+        if (errNow != ESP_OK) {
+            tft.setTextColor(TFT_RED, bruceConfig.bgColor);
+            tft.drawString(
+                clipAtkLine("TX: " + String(esp_err_to_name(errNow)), maxChars),
+                BORDER_PAD_X,
+                statusY + rowH * 3
+            );
+            tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
         }
-        if (millis() - lastTime > 2000) {
-            drawMainBorderWithTitle("Deauth Flood");
-            tft.setCursor(10, tftHeight - 25);
-            tft.print("Frames:               ");
-            tft.setCursor(10, tftHeight - 25);
-            tft.println("Frames: " + String(count / 2) + "/s   ");
-            tft.setCursor(10, tftHeight - 45);
-            tft.println("Channel " + String(channel) + "    ");
-            if (lastTxErr != ESP_OK) {
-                tft.setCursor(10, tftHeight - 65);
-                tft.println("TX: " + String(esp_err_to_name(lastTxErr)) + "    ");
+    };
+
+    drawMainBorderWithTitle("Deauth Flood");
+    printCenterFootnote("ESC: Stop");
+    drawFloodStatus(0, channel, ESP_OK);
+    (void)check(EscPress);
+
+    while (!stopped) {
+        if (ap_records.empty()) {
+            if (check(EscPress)) {
+                stopped = true;
+                break;
             }
+            vTaskDelay(pdMS_TO_TICKS(50));
+        } else {
+            for (const auto &record : ap_records) {
+                channel = record.primary;
+                wsl_bypasser_send_raw_frame(&record, record.primary, _default_target);
+                tft.fillRect(BORDER_PAD_X, statusY + rowH, contentW, rowH, bruceConfig.bgColor);
+                tft.setTextSize(FP);
+                tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+                tft.drawString(
+                    clipAtkLine("Channel: " + String(record.primary), maxChars),
+                    BORDER_PAD_X,
+                    statusY + rowH
+                );
+                for (int i = 0; i < 100; i++) {
+                    lastTxErr = send_raw_frame(deauth_frame, sizeof(deauth_frame_default));
+                    count += 3;
+                    if (check(EscPress)) {
+                        stopped = true;
+                        break;
+                    }
+                }
+                if (stopped || check(EscPress)) {
+                    stopped = true;
+                    break;
+                }
+            }
+        }
+        if (stopped) break;
+
+        if (millis() - lastTime > 2000) {
+            drawFloodStatus(count / 2, channel, lastTxErr);
             count = 0;
             lastTime = millis();
         }
@@ -502,6 +550,10 @@ void capture_handshake(const String &tssid, const String &mac, uint8_t channel) 
 
     wifi_complete_cleanup();
 
+    if (!radioHasMemForWifi()) {
+        displayError("Low RAM: free BLE/SD first", true);
+        return;
+    }
     if (!WiFi.mode(WIFI_MODE_APSTA)) {
         displayError("Failed starting WIFI", true);
         return;
@@ -510,6 +562,7 @@ void capture_handshake(const String &tssid, const String &mac, uint8_t channel) 
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
 
     if (!sniffer_prepare_storage(fs, !isLittleFS)) {
+        wifiDisconnect();
         displayError("Sniffer queue error", true);
         return;
     }
@@ -574,12 +627,13 @@ void capture_handshake(const String &tssid, const String &mac, uint8_t channel) 
         }
 
         if (needRedraw) {
+            const int maxChars = (tftWidth - 2 * BORDER_PAD_X) / (LW * FP);
             drawMainBorderWithTitle("Handshake Capture");
             tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
             padprintln("");
-            padprintln("SSID: " + tssid);
-            padprintln("BSSID: " + mac);
-            padprintln("Security: " + encryptionTypeStr);
+            padprintln(clipAtkLine("SSID: " + tssid, maxChars));
+            padprintln(clipAtkLine("BSSID: " + mac, maxChars));
+            padprintln(clipAtkLine("Sec: " + encryptionTypeStr, maxChars));
 
             if (phase == CAPTURED) {
                 tft.setTextColor(TFT_GREEN, bruceConfig.bgColor);
@@ -592,19 +646,19 @@ void capture_handshake(const String &tssid, const String &mac, uint8_t channel) 
                 padprintln("Status: Waiting...");
             }
 
-            if (tftHeight > 135) {
+            if (tftHeight > 180) {
                 tft.setTextColor(hsTracker.msg1 ? TFT_GREEN : TFT_RED, bruceConfig.bgColor);
-                padprintln("        EAPOL MSG 1: " + String(hsTracker.msg1 ? "Captured" : "None"));
+                padprintln("  EAPOL M1: " + String(hsTracker.msg1 ? "Captured" : "None"));
                 tft.setTextColor(hsTracker.msg2 ? TFT_GREEN : TFT_RED, bruceConfig.bgColor);
-                padprintln("        EAPOL MSG 2: " + String(hsTracker.msg2 ? "Captured" : "None"));
+                padprintln("  EAPOL M2: " + String(hsTracker.msg2 ? "Captured" : "None"));
                 tft.setTextColor(hsTracker.msg3 ? TFT_GREEN : TFT_RED, bruceConfig.bgColor);
-                padprintln("        EAPOL MSG 3: " + String(hsTracker.msg3 ? "Captured" : "None"));
+                padprintln("  EAPOL M3: " + String(hsTracker.msg3 ? "Captured" : "None"));
                 tft.setTextColor(hsTracker.msg4 ? TFT_GREEN : TFT_RED, bruceConfig.bgColor);
-                padprintln("        EAPOL MSG 4: " + String(hsTracker.msg4 ? "Captured" : "None"));
+                padprintln("  EAPOL M4: " + String(hsTracker.msg4 ? "Captured" : "None"));
                 tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
             } else {
                 tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
-                padprint("EAPOL MSG:");
+                padprint("EAPOL:");
                 tft.setTextColor(hsTracker.msg1 ? TFT_GREEN : TFT_RED, bruceConfig.bgColor);
                 tft.print(" 1");
                 tft.setTextColor(hsTracker.msg2 ? TFT_GREEN : TFT_RED, bruceConfig.bgColor);
@@ -615,25 +669,29 @@ void capture_handshake(const String &tssid, const String &mac, uint8_t channel) 
                 tft.print(" 4");
                 if (hsTracker.msg1 && hsTracker.msg2 && hsTracker.msg3 && hsTracker.msg4) {
                     tft.setTextColor(TFT_GREEN, bruceConfig.bgColor);
-                    tft.println(" > All Captured");
-                } else tft.println("");
+                    tft.println(" OK");
+                } else {
+                    tft.println("");
+                }
+                tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
             }
 
-            padprint("Deauth sent: " + String(deauthCount));
+            String deauthLine = "Deauth: " + String(deauthCount);
             if (phase != CAPTURED) {
                 unsigned long remaining = deauthInterval() - (millis() - autoDeauthTimer);
                 if (remaining > deauthInterval()) remaining = 0;
-                tft.println(", more in " + String(remaining / 1000) + "s  [OK]");
-            } else tft.println();
-
-            if (phase != CAPTURED) {
-                padprintln("Press " + String(BTN_ALIAS) + " to deauth");
-            } else {
-                tft.setTextColor(TFT_GREEN, bruceConfig.bgColor);
-                padprintln("Handshake saved!        ");
-                tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+                deauthLine += " (next " + String(remaining / 1000) + "s)";
             }
-            tft.drawString("Press Esc to exit", 10, tftHeight - 20);
+            padprintln(clipAtkLine(deauthLine, maxChars));
+
+            if (phase == CAPTURED) {
+                tft.setTextColor(TFT_GREEN, bruceConfig.bgColor);
+                padprintln("Handshake saved!");
+                tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+                printCenterFootnote("ESC: Exit");
+            } else {
+                printCenterFootnote(String(BTN_ALIAS) + ": Deauth | ESC: Exit");
+            }
 
             needRedraw = false;
         }
@@ -646,33 +704,32 @@ void capture_handshake(const String &tssid, const String &mac, uint8_t channel) 
 
         if (check(EscPress)) { break; }
 
-        vTaskDelay(50 / portTICK_PERIOD_MS);
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
 
-    esp_wifi_set_promiscuous(false);
-    esp_wifi_set_promiscuous_rx_cb(NULL);
-    esp_wifi_stop();
+    wifiDisconnect();
     delay(100);
     returnToMenu = true;
 }
 #endif
 
 void target_atk_menu(const String &tssid, const String &mac, uint8_t channel) {
-AGAIN:
-    options = {
-        {"Information",         [=]() { wifi_atk_info(tssid, mac, channel); }      },
-        {"Deauth",              [=]() { target_atk(tssid, mac, channel); }         },
+    while (!returnToMenu) {
+        std::vector<Option> tgtOptions = {
+            {"Information",         [=]() { wifi_atk_info(tssid, mac, channel); }      },
+            {"Deauth",              [=]() { target_atk(tssid, mac, channel); }         },
 #ifndef LITE_VERSION
-        {"Capture Handshake",   [=]() { capture_handshake(tssid, mac, channel); }  },
+            {"Capture Handshake",   [=]() { capture_handshake(tssid, mac, channel); }  },
 #endif
-        {"Clone Portal",        [=]() { EvilPortal(tssid, channel, false, false); }},
-        {"Deauth+Clone",        [=]() { EvilPortal(tssid, channel, true, false); } },
-        {"Deauth+Clone+Verify", [=]() { EvilPortal(tssid, channel, true, true); }  },
-    };
-    addOptionToMainMenu();
+            {"Clone Portal",        [=]() { EvilPortal(tssid, channel, false, false); }},
+            {"Deauth+Clone",        [=]() { EvilPortal(tssid, channel, true, false); } },
+            {"Deauth+Clone+Verify", [=]() { EvilPortal(tssid, channel, true, true); }  },
+        };
+        returnToMenu = false;
+        tgtOptions.push_back({"Main Menu", backToMenu});
 
-    loopOptions(options);
-    if (!returnToMenu) goto AGAIN;
+        if (loopOptions(tgtOptions, MENU_TYPE_SUBMENU, "Target Attack") < 0) break;
+    }
 }
 
 void target_atk(const String &tssid, const String &mac, uint8_t channel) {
@@ -774,7 +831,7 @@ const char rickrollssids[] PROGMEM = {"01 Never gonna give you up\n"
                                       "07 Never gonna tell a lie\n"
                                       "08 and hurt you\n"};
 
-void beaconSpamList(const char list[]) {
+static bool beaconSpamList(const char list[]) {
     uint8_t beaconPacket[BEACON_PKT_LEN];
     uint8_t macAddr[6];
     int i = 0;
@@ -798,15 +855,16 @@ void beaconSpamList(const char list[]) {
         size_t pktLen = prepareBeaconPacket(beaconPacket, macAddr, ssidBuf, ssidLen, wifi_channel, true);
         for (int k = 0; k < 2; k++) {
             wifiRawTx(WIFI_IF_STA, beaconPacket, pktLen);
-            vTaskDelay(1 / portTICK_PERIOD_MS);
+            vTaskDelay(pdMS_TO_TICKS(1));
         }
 
         i += j;
-        if (EscPress) break;
+        if (check(EscPress)) return true;
     }
+    return false;
 }
 
-void beaconSpamSingle(String baseSSID) {
+static bool beaconSpamSingle(const String &baseSSID) {
     uint8_t beaconPacket[BEACON_PKT_LEN];
     uint8_t macAddr[6];
     int counter = 1;
@@ -823,7 +881,7 @@ void beaconSpamSingle(String baseSSID) {
             prepareBeaconPacket(beaconPacket, macAddr, currentSSID.c_str(), ssidLen, wifi_channel, true);
         for (int k = 0; k < 2; k++) {
             wifiRawTx(WIFI_IF_STA, beaconPacket, pktLen);
-            vTaskDelay(1 / portTICK_PERIOD_MS);
+            vTaskDelay(pdMS_TO_TICKS(1));
         }
 
         counter++;
@@ -831,7 +889,7 @@ void beaconSpamSingle(String baseSSID) {
             counter = 1;
             nextChannel();
         }
-        if (EscPress) break;
+        if (check(EscPress)) return true;
     }
 }
 
@@ -839,12 +897,13 @@ void beaconAttack() {
     resetGlobalState();
     if (!wifi_atk_setWifi()) return;
 
-    int BeaconMode;
+    int BeaconMode = -1;
     String txt = "";
     String singleSSID = "";
     for (int i = 0; i < 32; i++) emptySSID[i] = ' ';
     srand(millis());
-    options = {
+
+    std::vector<Option> beaconOptions = {
         {"Funny SSID",
          [&]() {
              BeaconMode = 0;
@@ -872,64 +931,92 @@ void beaconAttack() {
          }},
 #endif
     };
-    addOptionToMainMenu();
-    loopOptions(options);
+    returnToMenu = false;
+    beaconOptions.push_back({"Main Menu", backToMenu});
+    if (loopOptions(beaconOptions, MENU_TYPE_SUBMENU, "Beacon SPAM") < 0 || returnToMenu || BeaconMode < 0) {
+        wifi_atk_unsetWifi();
+        return;
+    }
 
     wifiConnected = true;
     String beaconFile = "";
     File file;
-    FS *fs;
+    FS *fs = nullptr;
 #if !defined(LITE_VERSION)
     if (BeaconMode == 4) {
         singleSSID = keyboard("BruceBeacon", 26, "Base SSID:");
-        if (singleSSID.length() == 0 || singleSSID == "\x1B") { return; }
+        if (singleSSID.length() == 0 || singleSSID == "\x1B") {
+            wifi_atk_unsetWifi();
+            return;
+        }
     }
 #endif
-    if (BeaconMode != 3) {
-        drawMainBorderWithTitle("WiFi: Beacon SPAM");
-        displayTextLine(txt);
-    }
+
+    auto drawBeaconScreen = [&]() {
+        const int maxChars = (tftWidth - 2 * BORDER_PAD_X) / (LW * FP);
+        drawMainBorderWithTitle("Beacon SPAM");
+        tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+        tft.setTextSize(FP);
+        padprintln("");
+        padprintln(clipAtkLine(txt, maxChars));
+        if (BeaconMode == 4) { padprintln(clipAtkLine("Base: " + singleSSID, maxChars)); }
+        padprintln("Channel hopping: 1-11");
+        printCenterFootnote("ESC: Stop");
+    };
+
+    if (BeaconMode != 3) { drawBeaconScreen(); }
+    (void)check(EscPress);
 
     while (1) {
+        bool escTriggered = false;
         if (BeaconMode == 0) {
-            beaconSpamList(Beacons);
+            escTriggered = beaconSpamList(Beacons);
         } else if (BeaconMode == 1) {
-            beaconSpamList(rickrollssids);
+            escTriggered = beaconSpamList(rickrollssids);
         } else if (BeaconMode == 2) {
             char *randoms = randomSSID();
-            beaconSpamList(randoms);
+            escTriggered = beaconSpamList(randoms);
         }
 #if !defined(LITE_VERSION)
         else if (BeaconMode == 4) {
-            beaconSpamSingle(singleSSID);
+            escTriggered = beaconSpamSingle(singleSSID);
         } else if (BeaconMode == 3) {
             if (!file) {
-                options = {};
-
+                std::vector<Option> fsOptions;
                 fs = nullptr;
-                if (setupSdCard()) {
-                    options.push_back({"SD Card", [&]() { fs = &SD; }});
-                }
-                options.push_back({"LittleFS", [&]() { fs = &LittleFS; }});
-                addOptionToMainMenu();
+                if (setupSdCard()) { fsOptions.push_back({"SD Card", [&]() { fs = &SD; }}); }
+                fsOptions.push_back({"LittleFS", [&]() { fs = &LittleFS; }});
+                returnToMenu = false;
+                fsOptions.push_back({"Main Menu", backToMenu});
 
-                loopOptions(options);
-                if (fs != nullptr) beaconFile = loopSD(*fs, true, "TXT");
-                else return;
+                if (loopOptions(fsOptions, MENU_TYPE_SUBMENU, "Select Storage") < 0 || returnToMenu ||
+                    fs == nullptr) {
+                    wifi_atk_unsetWifi();
+                    return;
+                }
+                beaconFile = loopSD(*fs, true, "TXT");
+                if (beaconFile.isEmpty()) {
+                    wifi_atk_unsetWifi();
+                    return;
+                }
                 file = fs->open(beaconFile, FILE_READ);
+                if (!file) {
+                    displayError("Failed to open TXT", true);
+                    wifi_atk_unsetWifi();
+                    return;
+                }
                 beaconFile = file.readString();
                 beaconFile.replace("\r\n", "\n");
-                tft.drawPixel(0, 0, 0);
-                drawMainBorderWithTitle("WiFi: Beacon SPAM");
-                displayTextLine(txt);
+                drawBeaconScreen();
+                (void)check(EscPress);
             }
 
             const char *randoms = beaconFile.c_str();
-            beaconSpamList(randoms);
+            escTriggered = beaconSpamList(randoms);
         }
 #endif
-        if (check(EscPress) || returnToMenu) {
-            if (BeaconMode == 3) file.close();
+        if (escTriggered || check(EscPress) || returnToMenu) {
+            if (BeaconMode == 3 && file) file.close();
             break;
         }
     }
@@ -939,12 +1026,13 @@ void beaconAttack() {
 void enhancedDeauthMenu() {
     resetGlobalState();
 
-    options = {
+    std::vector<Option> deauthOptions = {
         {"Station Deauth (Single)", [=]() { showTargetSelection(); } },
         {"Deauth All Clients",      [=]() { deauthAllMenu(); }       },
         {"Deauth Target List",      [=]() { deauthTargetListMenu(); }},
         {"Back",                    [=]() { returnToMenu = true; }   },
     };
-    addOptionToMainMenu();
-    loopOptions(options);
+    returnToMenu = false;
+    deauthOptions.push_back({"Main Menu", backToMenu});
+    loopOptions(deauthOptions, MENU_TYPE_SUBMENU, "Enhanced Deauth");
 }

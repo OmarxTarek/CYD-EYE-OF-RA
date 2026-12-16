@@ -11,9 +11,11 @@
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <LittleFS.h>
 #include <SD.h>
 #include <WiFi.h>
 #include <algorithm>
+#include <cstring>
 #include <esp_mac.h>
 #include <globals.h>
 
@@ -185,11 +187,14 @@ void showTelemetryScreen(
     tft.setTextColor(pri, hdrBg);
     tft.drawCentreString(headerTitle, tftWidth / 2, headerY + 5, 1);
 
-    // Key-value rows
-    int rowY = headerY + 28;
+    // Key-value rows (adaptive spacing so 6 rows fit cleanly in both Landscape 320x240 and Portrait 240x320)
+    const int rowStep = (tftHeight < 260) ? 16 : 18;
+    int rowY = headerY + ((tftHeight < 260) ? 24 : 28);
     const int valX = innerX + 46;
     const int maxValChars = (innerW - 50) / LW;
-    for (size_t i = 0; i < rows.size() && rowY < tftHeight - 54; ++i) {
+    const int badgeH = 34;
+    const int badgeY = tftHeight - badgeH - BORDER_OFFSET_FROM_SCREEN_EDGE - 4;
+    for (size_t i = 0; i < rows.size() && (rowY + 10) < badgeY; ++i) {
         tft.setTextColor(sec, bg);
         tft.setCursor(innerX + 4, rowY);
         tft.print(rows[i].first);
@@ -201,12 +206,10 @@ void showTelemetryScreen(
         tft.setTextColor(i % 2 == 0 ? softCol : pri, bg);
         tft.setCursor(valX, rowY);
         tft.print(val);
-        rowY += 18;
+        rowY += rowStep;
     }
 
     // Framed bottom status badge
-    const int badgeH = 34;
-    const int badgeY = tftHeight - badgeH - BORDER_OFFSET_FROM_SCREEN_EDGE - 4;
     tft.drawRoundRect(innerX + 4, badgeY, innerW - 8, badgeH, 3, pri);
     tft.setTextColor(pri, bg);
     tft.drawCentreString(badgeTitle, tftWidth / 2, badgeY + 7, 1);
@@ -256,6 +259,210 @@ void showEyeOfRaAbout() {
     showTelemetryScreen("EYE OF RA // SYSTEM INFO", rows, "READY FOR 3-CYD LAB", "Tap screen or OK to return");
 }
 
+namespace {
+
+struct OfflineOuiEntry {
+    uint8_t b0;
+    uint8_t b1;
+    uint8_t b2;
+    const char *vendor;
+};
+
+// Flash-resident (zero DRAM) OUI table covering common Campus/Enterprise APs,
+// DIY/pentest ESP32/RPi boards (rogue AP indicators), and mobile hotspots.
+static const OfflineOuiEntry kOfflineOuis[] = {
+    // Cisco & Cisco Meraki
+    {0x00, 0x1A, 0xA0, "Cisco"},      {0x00, 0x1C, 0x42, "Cisco"},      {0x00, 0x1D, 0x70, "Cisco"},
+    {0x00, 0x26, 0xCB, "Cisco"},      {0x04, 0xDA, 0xD2, "Cisco"},      {0x18, 0xE7, 0x28, "Cisco"},
+    {0x2C, 0x3F, 0x38, "Cisco"},      {0x3C, 0x08, 0xF6, "Cisco"},      {0x50, 0x06, 0x04, "Cisco"},
+    {0x68, 0xCA, 0xE4, "Cisco"},      {0x70, 0x69, 0x5A, "Cisco"},      {0xA4, 0x93, 0x4C, "Cisco"},
+    {0xBC, 0x16, 0x65, "Cisco"},      {0xF4, 0xCF, 0xE2, "Cisco"},
+    {0x0C, 0x8D, 0xDB, "Meraki"},     {0x34, 0x56, 0xFE, "Meraki"},     {0x88, 0x15, 0x44, "Meraki"},
+    {0xAC, 0x17, 0xC8, "Meraki"},     {0xE0, 0x55, 0x3D, "Meraki"},
+    // Aruba / HPE
+    {0x00, 0x0B, 0x86, "Aruba/HPE"},  {0x00, 0x1A, 0x1E, "Aruba/HPE"},  {0x00, 0x24, 0x6C, "Aruba/HPE"},
+    {0x18, 0x64, 0x72, "Aruba/HPE"},  {0x20, 0x4C, 0x03, "Aruba/HPE"},  {0x24, 0xDE, 0xC6, "Aruba/HPE"},
+    {0x40, 0xE3, 0xD6, "Aruba/HPE"},  {0x6C, 0xF3, 0x7F, "Aruba/HPE"},  {0x80, 0x8D, 0xB7, "Aruba/HPE"},
+    {0x94, 0xB4, 0x0F, "Aruba/HPE"},  {0xAC, 0xA3, 0x1E, "Aruba/HPE"},  {0xD8, 0xC7, 0xC8, "Aruba/HPE"},
+    // Ubiquiti UniFi
+    {0x00, 0x15, 0x6D, "Ubiquiti"},   {0x00, 0x27, 0x22, "Ubiquiti"},   {0x04, 0x18, 0xD6, "Ubiquiti"},
+    {0x18, 0xE8, 0x29, "Ubiquiti"},   {0x24, 0xA4, 0x3C, "Ubiquiti"},   {0x44, 0xD9, 0xE7, "Ubiquiti"},
+    {0x68, 0x72, 0x51, "Ubiquiti"},   {0x74, 0x83, 0xC2, "Ubiquiti"},   {0x78, 0x8A, 0x20, "Ubiquiti"},
+    {0x80, 0x2A, 0xA8, "Ubiquiti"},   {0xB4, 0xFB, 0xE4, "Ubiquiti"},   {0xDC, 0x9F, 0xDB, "Ubiquiti"},
+    {0xE0, 0x63, 0xDA, "Ubiquiti"},   {0xF0, 0x9F, 0xC2, "Ubiquiti"},   {0xFC, 0xEC, 0xDA, "Ubiquiti"},
+    // Ruckus / Juniper / Fortinet
+    {0x00, 0x24, 0x82, "Ruckus"},     {0x2C, 0xC5, 0xD3, "Ruckus"},     {0x58, 0x93, 0x96, "Ruckus"},
+    {0x74, 0x91, 0x1A, "Ruckus"},     {0x84, 0x18, 0x3A, "Ruckus"},     {0xC4, 0x10, 0x8A, "Ruckus"},
+    {0xF0, 0xB0, 0x52, "Ruckus"},     {0x5C, 0x5B, 0x35, "Juniper"},    {0xD4, 0x20, 0xB0, "Juniper"},
+    {0x00, 0x09, 0x0F, "Fortinet"},   {0x70, 0x4C, 0xA5, "Fortinet"},   {0x90, 0x6C, 0xAC, "Fortinet"},
+    // MikroTik
+    {0x00, 0x0C, 0x42, "MikroTik"},   {0x18, 0xFD, 0x74, "MikroTik"},   {0x2C, 0xC8, 0x1B, "MikroTik"},
+    {0x48, 0x8F, 0x5A, "MikroTik"},   {0x4C, 0x5E, 0x0C, "MikroTik"},   {0x64, 0xD1, 0x54, "MikroTik"},
+    {0x6C, 0x3B, 0x6B, "MikroTik"},   {0x74, 0x4D, 0x28, "MikroTik"},   {0xB8, 0x69, 0xF4, "MikroTik"},
+    {0xC4, 0xAD, 0x34, "MikroTik"},   {0xCC, 0x2D, 0xE0, "MikroTik"},   {0xD4, 0xCA, 0x6D, "MikroTik"},
+    {0xDC, 0x2C, 0x6E, "MikroTik"},   {0xE4, 0x8D, 0x8C, "MikroTik"},
+    // Huawei / ZTE / Zyxel
+    {0x00, 0xE0, 0xFC, "Huawei"},     {0x04, 0xBD, 0x70, "Huawei"},     {0x14, 0xA0, 0xF8, "Huawei"},
+    {0x28, 0x6E, 0xD4, "Huawei"},     {0x48, 0x46, 0xFB, "Huawei"},     {0x54, 0x89, 0x98, "Huawei"},
+    {0x70, 0x72, 0x3C, "Huawei"},     {0x88, 0xCF, 0x98, "Huawei"},     {0xAC, 0xE2, 0x15, "Huawei"},
+    {0xC8, 0xD1, 0x5E, "Huawei"},     {0xE0, 0x24, 0x7F, "Huawei"},
+    {0x00, 0x19, 0xC6, "ZTE"},        {0x34, 0x4B, 0x50, "ZTE"},        {0x6C, 0x8B, 0x2F, "ZTE"},
+    {0xD4, 0x72, 0x26, "ZTE"},        {0x00, 0x13, 0x49, "Zyxel"},      {0x50, 0x67, 0xF0, "Zyxel"},
+    {0xCC, 0x5D, 0x4E, "Zyxel"},
+    // TP-Link / D-Link / Netgear / Asus / Linksys
+    {0x00, 0x0F, 0xFE, "TP-Link"},    {0x14, 0xCC, 0x20, "TP-Link"},    {0x18, 0xA6, 0xF7, "TP-Link"},
+    {0x30, 0xB5, 0xC2, "TP-Link"},    {0x50, 0xC7, 0xBF, "TP-Link"},    {0x60, 0xE3, 0x27, "TP-Link"},
+    {0x74, 0xDA, 0x88, "TP-Link"},    {0x98, 0xDA, 0xC4, "TP-Link"},    {0xB0, 0x4E, 0x26, "TP-Link"},
+    {0xC0, 0x25, 0xE9, "TP-Link"},    {0xD8, 0x0D, 0x17, "TP-Link"},    {0xEC, 0x08, 0x6B, "TP-Link"},
+    {0xF4, 0xF2, 0x6D, "TP-Link"},    {0x00, 0x18, 0xF8, "D-Link"},     {0x00, 0x1B, 0x11, "D-Link"},
+    {0x1C, 0x7E, 0xE5, "D-Link"},     {0x28, 0x10, 0x7B, "D-Link"},     {0xC8, 0xBE, 0x19, "D-Link"},
+    {0x00, 0x18, 0x4D, "Netgear"},    {0x20, 0x4E, 0x7F, "Netgear"},    {0x28, 0xC6, 0x8E, "Netgear"},
+    {0xA0, 0x40, 0xA0, "Netgear"},    {0xC4, 0x04, 0x15, "Netgear"},    {0x00, 0x1F, 0x33, "Asus"},
+    {0x04, 0x92, 0x26, "Asus"},       {0x1C, 0x87, 0x2C, "Asus"},       {0x2C, 0x56, 0xDC, "Asus"},
+    {0x38, 0xD5, 0x47, "Asus"},       {0x50, 0x46, 0x5D, "Asus"},       {0xAC, 0x9E, 0x17, "Asus"},
+    {0x00, 0x1A, 0x70, "Linksys"},    {0x00, 0x1E, 0x8C, "Linksys"},    {0xC0, 0x56, 0x27, "Linksys"},
+    // Espressif (ESP32/ESP8266) & Raspberry Pi (common DIY/Rogue AP hardware)
+    {0x08, 0x3A, 0xF2, "Espressif"},  {0x24, 0x0A, 0xC4, "Espressif"},  {0x24, 0x62, 0xAB, "Espressif"},
+    {0x24, 0x6F, 0x28, "Espressif"},  {0x30, 0xAE, 0xA4, "Espressif"},  {0x3C, 0x61, 0x05, "Espressif"},
+    {0x3C, 0x71, 0xBF, "Espressif"},  {0x40, 0xF5, 0x20, "Espressif"},  {0x48, 0x3F, 0xDA, "Espressif"},
+    {0x5C, 0xCF, 0x7F, "Espressif"},  {0x60, 0x01, 0x94, "Espressif"},  {0x7C, 0x9E, 0xBD, "Espressif"},
+    {0x84, 0x0D, 0x8E, "Espressif"},  {0x84, 0xCC, 0xA8, "Espressif"},  {0x84, 0xF3, 0xEB, "Espressif"},
+    {0x8C, 0xAA, 0xB5, "Espressif"},  {0x94, 0xB9, 0x7E, "Espressif"},  {0x98, 0xF4, 0xAB, "Espressif"},
+    {0xA0, 0x20, 0xA6, "Espressif"},  {0xA4, 0xCF, 0x12, "Espressif"},  {0xAC, 0x67, 0xB2, "Espressif"},
+    {0xB4, 0xE6, 0x2D, "Espressif"},  {0xBC, 0xDD, 0xC2, "Espressif"},  {0xC4, 0x4F, 0x33, "Espressif"},
+    {0xC8, 0x2B, 0x96, "Espressif"},  {0xCC, 0x50, 0xE3, "Espressif"},  {0xD8, 0xA0, 0x1D, "Espressif"},
+    {0xDC, 0x4F, 0x22, "Espressif"},  {0xEC, 0xFA, 0xBC, "Espressif"},  {0xF4, 0xCF, 0xA2, "Espressif"},
+    {0x28, 0xCD, 0xC1, "RaspPi"},     {0xB8, 0x27, 0xEB, "RaspPi"},     {0xD8, 0x3A, 0xDD, "RaspPi"},
+    {0xDC, 0xA6, 0x32, "RaspPi"},     {0xE4, 0x5F, 0x01, "RaspPi"},
+    // Mobile / Client Hotspots
+    {0x00, 0x1E, 0x52, "Apple"},      {0x00, 0x25, 0x00, "Apple"},      {0x28, 0xCF, 0xE9, "Apple"},
+    {0x3C, 0x15, 0xC2, "Apple"},      {0xA4, 0x5E, 0x60, "Apple"},      {0xF0, 0x18, 0x98, "Apple"},
+    {0x00, 0x11, 0x22, "Samsung"},    {0x00, 0x23, 0xE7, "Samsung"},    {0x00, 0x24, 0xFE, "Samsung"},
+    {0x50, 0x01, 0xBB, "Samsung"},    {0x8C, 0x77, 0x12, "Samsung"},    {0x28, 0x6C, 0x07, "Xiaomi"},
+    {0x64, 0x09, 0x80, "Xiaomi"},     {0x78, 0x11, 0xDC, "Xiaomi"},     {0x00, 0x04, 0x23, "Intel"},
+    {0x00, 0x0F, 0x52, "Intel"},      {0x00, 0x10, 0x18, "Intel"},      {0x00, 0x1A, 0x11, "Google"},
+    {0x00, 0x1A, 0x7D, "Google"},     {0x3C, 0x5A, 0xB4, "Google"},     {0x00, 0xE0, 0x4C, "Realtek"},
+};
+
+enum AuditRisk : uint8_t {
+    RISK_OK = 0,
+    RISK_MED = 1,
+    RISK_HIGH = 2,
+};
+
+struct AuditAp {
+    String ssid;
+    String bssid;
+    const char *vendor = "Unknown";
+    int32_t rssi = -100;
+    int32_t ch = 0;
+    wifi_auth_mode_t auth = WIFI_AUTH_OPEN;
+    const char *sec = "SEC";
+    AuditRisk risk = RISK_OK;
+    bool localMac = false;
+    bool hidden = false;
+    bool evilTwinSuspect = false;
+    bool diyApAlert = false;
+    uint8_t sameSsidCount = 1;
+};
+
+int secTier(wifi_auth_mode_t m) {
+    switch (m) {
+        case WIFI_AUTH_OPEN: return 0;
+        case WIFI_AUTH_WEP: return 1;
+        case WIFI_AUTH_WPA_PSK: return 2;
+        case WIFI_AUTH_WPA_WPA2_PSK: return 3;
+        case WIFI_AUTH_WPA2_PSK: return 4;
+        case WIFI_AUTH_WPA2_WPA3_PSK:
+        case WIFI_AUTH_WPA3_PSK: return 5;
+        case WIFI_AUTH_WPA2_ENTERPRISE:
+        case WIFI_AUTH_WPA3_ENT_192: return 6;
+        default: return 4;
+    }
+}
+
+const char *auditSecLabel(wifi_auth_mode_t m) {
+    switch (m) {
+        case WIFI_AUTH_OPEN: return "OPEN";
+        case WIFI_AUTH_WEP: return "WEP";
+        case WIFI_AUTH_WPA_PSK: return "WPA";
+        case WIFI_AUTH_WPA2_PSK: return "WPA2";
+        case WIFI_AUTH_WPA_WPA2_PSK: return "WPA/2";
+        case WIFI_AUTH_WPA2_ENTERPRISE: return "802.1X";
+        case WIFI_AUTH_WPA3_PSK: return "WPA3";
+        case WIFI_AUTH_WPA2_WPA3_PSK: return "WPA2/3";
+        case WIFI_AUTH_WPA3_ENT_192: return "WPA3-E";
+        default: return "SEC";
+    }
+}
+
+const char *auditRiskName(AuditRisk r) {
+    if (r == RISK_HIGH) return "HIGH";
+    if (r == RISK_MED) return "MED";
+    return "OK";
+}
+
+String auditRiskReason(const AuditAp &ap) {
+    if (ap.evilTwinSuspect) return "HIGH: EVIL TWIN? (SEC MISMATCH)";
+    if (ap.diyApAlert) return "HIGH: DIY ESP/PI ROGUE CLONE?";
+    if (ap.auth == WIFI_AUTH_OPEN) return "HIGH: OPEN (UNENCRYPTED)";
+    if (ap.auth == WIFI_AUTH_WEP) return "HIGH: WEP (BROKEN CIPHER)";
+    if (ap.auth == WIFI_AUTH_WPA_PSK) return "MED: LEGACY WPA (TKIP)";
+    if (ap.auth == WIFI_AUTH_WPA_WPA2_PSK) return "MED: WPA/WPA2 MIXED";
+    if (ap.hidden) return "MED: HIDDEN SSID";
+    if (ap.sameSsidCount > 1) return "OK: MULTI-AP ROAM (" + String(ap.sameSsidCount) + ")";
+    return "OK: MODERN ENCRYPTION";
+}
+
+String auditRemediationBadge(const AuditAp &ap) {
+    if (ap.evilTwinSuspect) return "VERIFY BSSID - POSSIBLE EVIL TWIN";
+    if (ap.diyApAlert) return "CHECK UNAUTHORIZED ESP/PI AP";
+    if (ap.auth == WIFI_AUTH_OPEN) return "ENABLE WPA2/WPA3 OR 802.1X";
+    if (ap.auth == WIFI_AUTH_WEP) return "DECOMMISSION WEP IMMEDIATELY";
+    if (ap.auth == WIFI_AUTH_WPA_PSK || ap.auth == WIFI_AUTH_WPA_WPA2_PSK) return "DISABLE TKIP - ENFORCE WPA2-AES";
+    if (ap.hidden) return "HIDDEN SSID DOES NOT ADD SECURITY";
+    return "GOOD: VERIFY 802.11w PMF ENABLED";
+}
+
+int computeRecommendedChannel(const uint8_t chCounts[15]) {
+    const int candidates[3] = {1, 6, 11};
+    int bestCh = 1;
+    uint32_t bestScore = UINT32_MAX;
+    for (int i = 0; i < 3; ++i) {
+        const int c = candidates[i];
+        uint32_t score = (uint32_t)chCounts[c] * 4UL;
+        if (c > 1) score += (uint32_t)chCounts[c - 1] * 2UL;
+        if (c < 13) score += (uint32_t)chCounts[c + 1] * 2UL;
+        if (c > 2) score += (uint32_t)chCounts[c - 2];
+        if (c < 12) score += (uint32_t)chCounts[c + 2];
+        if (score < bestScore) {
+            bestScore = score;
+            bestCh = c;
+        }
+    }
+    return bestCh;
+}
+
+} // namespace
+
+const char *lookupVendorOffline(const uint8_t mac[6]) {
+    if (mac == nullptr) return "Unknown";
+    for (size_t i = 0; i < sizeof(kOfflineOuis) / sizeof(kOfflineOuis[0]); ++i) {
+        if (kOfflineOuis[i].b0 == mac[0] && kOfflineOuis[i].b1 == mac[1] && kOfflineOuis[i].b2 == mac[2]) {
+            return kOfflineOuis[i].vendor;
+        }
+    }
+    if ((mac[0] & 0x02) != 0) { return "Local/Virt MAC"; }
+    return "Unknown";
+}
+
+String lookupVendorOfflineStr(const String &mac) {
+    unsigned int b0 = 0, b1 = 0, b2 = 0;
+    if (sscanf(mac.c_str(), "%2x:%2x:%2x", &b0, &b1, &b2) != 3) { return "Unknown"; }
+    const uint8_t raw[6] = {static_cast<uint8_t>(b0), static_cast<uint8_t>(b1), static_cast<uint8_t>(b2), 0, 0, 0};
+    return String(lookupVendorOffline(raw));
+}
+
 void runWifiSurveyLab() {
     if (!ensureAuthorizedLabNotice()) { return; }
 
@@ -269,113 +476,247 @@ void runWifiSurveyLab() {
         return;
     }
 
-    displayInfo("Passive Wi-Fi AP scan (0 TX)...", false);
-    ensureWifiPlatform();
-    WiFi.mode(WIFI_STA);
-    // Passive beacon listen (passive = true): transmits zero probe/disruptive frames.
-    const int found = WiFi.scanNetworks(false, true, true, 300);
-    if (found < 0) {
-        displayError("Wi-Fi scan failed", true);
-        return;
-    }
-
-    struct SurveyAp {
-        String ssid;
-        String bssid;
-        int32_t rssi;
-        int32_t ch;
-        const char *sec;
-    };
-
-    auto secLabel = [](wifi_auth_mode_t m) -> const char * {
-        switch (m) {
-            case WIFI_AUTH_OPEN: return "OPEN";
-            case WIFI_AUTH_WEP: return "WEP";
-            case WIFI_AUTH_WPA_PSK: return "WPA";
-            case WIFI_AUTH_WPA2_PSK: return "WPA2";
-            case WIFI_AUTH_WPA_WPA2_PSK: return "WPA/2";
-            case WIFI_AUTH_WPA2_ENTERPRISE: return "ENT";
-            case WIFI_AUTH_WPA3_PSK: return "WPA3";
-            case WIFI_AUTH_WPA2_WPA3_PSK: return "WPA2/3";
-            default: return "SEC";
+    auto runPassiveScan = [](std::vector<AuditAp> &aps, uint8_t chCounts[15]) -> bool {
+        aps.clear();
+        memset(chCounts, 0, 15);
+        displayInfo("Passive Wi-Fi Audit (0 TX)...", false);
+        ensureWifiPlatform();
+        WiFi.mode(WIFI_STA);
+        // Passive beacon listen (passive = true): transmits zero probe/disruptive frames.
+        const int found = WiFi.scanNetworks(false, true, true, 300);
+        if (found < 0) {
+            displayError("Wi-Fi scan failed", true);
+            return false;
         }
+
+        const int cap = (found > 32) ? 32 : found;
+        aps.reserve(cap);
+        for (int i = 0; i < cap; ++i) {
+            AuditAp ap;
+            ap.ssid = WiFi.SSID(i);
+            if (ap.ssid.isEmpty()) {
+                ap.ssid = "<Hidden>";
+                ap.hidden = true;
+            }
+            ap.bssid = WiFi.BSSIDstr(i);
+            const uint8_t *rawBssid = WiFi.BSSID(i);
+            if (rawBssid != nullptr) {
+                ap.vendor = lookupVendorOffline(rawBssid);
+                ap.localMac = (rawBssid[0] & 0x02) != 0;
+            }
+            ap.rssi = WiFi.RSSI(i);
+            ap.ch = WiFi.channel(i);
+            if (ap.ch >= 1 && ap.ch <= 14) { chCounts[ap.ch]++; }
+            ap.auth = static_cast<wifi_auth_mode_t>(WiFi.encryptionType(i));
+            ap.sec = auditSecLabel(ap.auth);
+            aps.push_back(ap);
+        }
+        WiFi.scanDelete();
+
+        // Cross-AP correlation: detect multi-BSSID roaming, Evil Twin security mismatches,
+        // and Espressif/RaspberryPi DIY APs cloning an existing SSID.
+        for (size_t i = 0; i < aps.size(); ++i) {
+            if (aps[i].hidden) continue;
+            uint8_t count = 0;
+            int maxTier = secTier(aps[i].auth);
+            int minTier = maxTier;
+            bool hasNonDiy = false;
+            const bool selfDiy =
+                (strcmp(aps[i].vendor, "Espressif") == 0 || strcmp(aps[i].vendor, "RaspPi") == 0);
+
+            for (size_t j = 0; j < aps.size(); ++j) {
+                if (aps[j].hidden || aps[j].ssid != aps[i].ssid) continue;
+                ++count;
+                const int t = secTier(aps[j].auth);
+                if (t > maxTier) maxTier = t;
+                if (t < minTier) minTier = t;
+                if (strcmp(aps[j].vendor, "Espressif") != 0 && strcmp(aps[j].vendor, "RaspPi") != 0) {
+                    hasNonDiy = true;
+                }
+            }
+            aps[i].sameSsidCount = count;
+            if (count > 1 && maxTier != minTier && secTier(aps[i].auth) < maxTier) {
+                aps[i].evilTwinSuspect = true;
+            }
+            if (count > 1 && selfDiy && hasNonDiy) { aps[i].diyApAlert = true; }
+        }
+
+        // Assign security risk tier per AP
+        for (auto &ap : aps) {
+            if (ap.evilTwinSuspect || ap.diyApAlert || ap.auth == WIFI_AUTH_OPEN || ap.auth == WIFI_AUTH_WEP) {
+                ap.risk = RISK_HIGH;
+            } else if (ap.auth == WIFI_AUTH_WPA_PSK || ap.auth == WIFI_AUTH_WPA_WPA2_PSK || ap.hidden) {
+                ap.risk = RISK_MED;
+            } else {
+                ap.risk = RISK_OK;
+            }
+        }
+
+        // Sort: HIGH risk first, then MED, then OK; strongest RSSI first within each tier.
+        std::sort(aps.begin(), aps.end(), [](const AuditAp &a, const AuditAp &b) {
+            if (a.risk != b.risk) return a.risk > b.risk;
+            if (a.evilTwinSuspect != b.evilTwinSuspect) return a.evilTwinSuspect > b.evilTwinSuspect;
+            return a.rssi > b.rssi;
+        });
+        return true;
     };
 
-    std::vector<SurveyAp> aps;
-    const int cap = (found > 24) ? 24 : found;
-    aps.reserve(cap);
-    for (int i = 0; i < cap; ++i) {
-        String s = WiFi.SSID(i);
-        if (s.isEmpty()) { s = "<Hidden>"; }
-        aps.push_back({s, WiFi.BSSIDstr(i), WiFi.RSSI(i), WiFi.channel(i), secLabel(WiFi.encryptionType(i))});
-    }
-    WiFi.scanDelete();
-
-    if (aps.empty()) {
+    std::vector<AuditAp> aps;
+    uint8_t chCounts[15] = {0};
+    if (!runPassiveScan(aps, chCounts)) {
         if (!wifiConnected) { wifiDisconnect(); }
-        showTelemetryScreen(
-            "EYE OF RA // WIFI SURVEY",
-            {{"APS :", "0 networks detected (0 TX)"}},
-            "NO APs DETECTED",
-            "Tap screen or OK to return"
-        );
         return;
     }
-
-    std::sort(aps.begin(), aps.end(), [](const SurveyAp &a, const SurveyAp &b) { return a.rssi > b.rssi; });
 
     while (true) {
+        if (aps.empty()) {
+            showTelemetryScreen(
+                "EYE OF RA // WIFI AUDIT",
+                {{"APS :", "0 networks detected (0 TX)"}},
+                "NO APs DETECTED",
+                "Tap screen or OK to return"
+            );
+            break;
+        }
+
+        uint8_t hiCount = 0, medCount = 0, okCount = 0;
+        uint8_t openCount = 0, legacyCount = 0, entCount = 0, hidCount = 0, twinCount = 0;
+        for (const auto &ap : aps) {
+            if (ap.risk == RISK_HIGH) ++hiCount;
+            else if (ap.risk == RISK_MED) ++medCount;
+            else ++okCount;
+            if (ap.auth == WIFI_AUTH_OPEN) ++openCount;
+            if (ap.auth == WIFI_AUTH_WEP || ap.auth == WIFI_AUTH_WPA_PSK) ++legacyCount;
+            if (ap.auth == WIFI_AUTH_WPA2_ENTERPRISE || ap.auth == WIFI_AUTH_WPA3_ENT_192) ++entCount;
+            if (ap.hidden) ++hidCount;
+            if (ap.evilTwinSuspect || ap.diyApAlert) ++twinCount;
+        }
+        const int bestCh = computeRecommendedChannel(chCounts);
+
+        bool needRescan = false;
         std::vector<Option> menuOpts;
-        menuOpts.reserve(aps.size() + 2);
+        menuOpts.reserve(aps.size() + 4);
+
+        const String summaryLabel =
+            "[!] Audit Summary (H:" + String(hiCount) + " M:" + String(medCount) + ")";
         menuOpts.push_back(
-            {"Export Survey to SD (" + String(aps.size()) + ")",
-             [&aps]() {
-                 if (!ensureCaptureDirs()) {
-                     displayWarning("No SD card mounted", true);
-                     return;
-                 }
-                 const String path = String(kReportsDir) + "/wifi_survey_" + String(millis()) + ".json";
+            {summaryLabel.c_str(),
+             [&]() {
+                 const String badge =
+                     (hiCount > 0)    ? "ACTION: REVIEW HIGH-RISK APs"
+                     : (medCount > 0) ? "WARN: LEGACY / HIDDEN APs"
+                                      : "CAMPUS AIRSPACE HEALTHY";
+                 showTelemetryScreen(
+                     "WIFI SECURITY AUDIT (0 TX)",
+                     {
+                         {"APS :", String(aps.size()) + " (802.1X:" + String(entCount) + " Hid:" + String(hidCount) + ")"},
+                         {"RISK:", "HIGH:" + String(hiCount) + " MED:" + String(medCount) + " OK:" + String(okCount)},
+                         {"TWIN:", twinCount > 0 ? (String(twinCount) + " ROGUE/MISMATCH ALERT!") : "None detected"},
+                         {"OPEN:", String(openCount) + " open / " + String(legacyCount) + " WEP-WPA"},
+                         {"BEST:", "Cleanest 2.4G: CH " + String(bestCh)},
+                         {"MODE:", "Passive 0-TX Audit Ready"},
+                     },
+                     badge,
+                     "Tap screen or OK to return"
+                 );
+             }}
+        );
+
+        menuOpts.push_back(
+            {"Export Report (SD / WebUI)",
+             [&]() {
                  JsonDocument doc;
                  doc["project"] = kProjectName;
-                 doc["module"] = "wifi_survey_passive";
-                 doc["ap_count"] = aps.size();
+                 doc["module"] = "wifi_security_audit_passive";
+                 doc["tx_frames"] = 0;
+                 JsonObject sum = doc["summary"].to<JsonObject>();
+                 sum["ap_count"] = aps.size();
+                 sum["high_risk"] = hiCount;
+                 sum["med_risk"] = medCount;
+                 sum["ok_risk"] = okCount;
+                 sum["evil_twin_alerts"] = twinCount;
+                 sum["open_count"] = openCount;
+                 sum["legacy_wep_wpa"] = legacyCount;
+                 sum["enterprise_8021x"] = entCount;
+                 sum["hidden_count"] = hidCount;
+                 sum["recommended_ch_24g"] = bestCh;
+
                  JsonArray arr = doc["aps"].to<JsonArray>();
                  for (const auto &ap : aps) {
                      JsonObject o = arr.add<JsonObject>();
                      o["ssid"] = ap.ssid;
                      o["bssid"] = ap.bssid;
+                     o["vendor"] = ap.vendor;
+                     o["local_mac"] = ap.localMac;
                      o["ch"] = ap.ch;
                      o["rssi"] = ap.rssi;
                      o["security"] = ap.sec;
+                     o["risk"] = auditRiskName(ap.risk);
+                     if (ap.evilTwinSuspect) o["evil_twin_suspect"] = true;
+                     if (ap.diyApAlert) o["diy_rogue_suspect"] = true;
+                     if (ap.sameSsidCount > 1) o["same_ssid_bssids"] = ap.sameSsidCount;
                  }
-                 File f = SD.open(path, FILE_WRITE);
-                 if (!f) {
-                     displayError("SD write failed", true);
+
+                 // Save to microSD if mounted; otherwise fall back to LittleFS for direct WebUI download.
+                 if (ensureCaptureDirs()) {
+                     const String path = String(kReportsDir) + "/wifi_audit_" + String(millis()) + ".json";
+                     File f = SD.open(path, FILE_WRITE);
+                     if (f) {
+                         const size_t n = serializeJsonPretty(doc, f);
+                         f.close();
+                         if (n > 0) {
+                             displaySuccess("SD: " + path, true);
+                             return;
+                         }
+                     }
+                 }
+
+                 // LittleFS fallback (downloadable via WebUI -> LittleFS tab)
+                 const char *lfsPath = "/wifi_audit.json";
+                 if (LittleFS.totalBytes() == 0) { setupLittleFS(); }
+                 const size_t freeLfs =
+                     (LittleFS.totalBytes() > LittleFS.usedBytes()) ? (LittleFS.totalBytes() - LittleFS.usedBytes()) : 0;
+                 if (freeLfs < 6144 && !LittleFS.exists(lfsPath)) {
+                     displayError("LittleFS low space (insert SD)", true);
                      return;
                  }
-                 const size_t n = serializeJsonPretty(doc, f);
-                 f.close();
-                 if (n > 0) displaySuccess("Saved: " + path, true);
-                 else displayError("SD write failed", true);
+                 File lf = LittleFS.open(lfsPath, FILE_WRITE);
+                 if (!lf) {
+                     displayError("Export failed (no SD/LFS)", true);
+                     return;
+                 }
+                 const size_t n = serializeJson(doc, lf);
+                 lf.close();
+                 if (n > 0) {
+                     displaySuccess("WebUI Ready: /wifi_audit.json", true);
+                 } else {
+                     displayError("LittleFS write failed", true);
+                 }
              }}
         );
 
+        menuOpts.push_back({"[Rescan Airspace (0 TX)]", [&needRescan]() { needRescan = true; }});
+
         for (size_t i = 0; i < aps.size(); ++i) {
-            const SurveyAp &ap = aps[i];
-            String row = ap.ssid.substring(0, 11) + " " + String(ap.rssi) + " c" + String(ap.ch);
+            const AuditAp &ap = aps[i];
+            const char *tag = (ap.risk == RISK_HIGH) ? "[!]" : (ap.risk == RISK_MED) ? "[~]" : "[+]";
+            String row = String(tag) + ap.ssid.substring(0, 10) + " " + String(ap.rssi) + " c" + String(ap.ch);
             menuOpts.push_back(
                 {row.c_str(),
                  [ap]() {
+                     String vendStr = String(ap.vendor);
+                     if (ap.localMac && vendStr != "Local/Virt MAC") { vendStr += " (Virt)"; }
                      showTelemetryScreen(
-                         "EYE OF RA // AP DETAIL",
+                         "EYE OF RA // AP AUDIT",
                          {
                              {"SSID:", ap.ssid},
                              {"MAC :", ap.bssid},
-                             {"CH  :", "Channel " + String(ap.ch)},
-                             {"RSSI:", String(ap.rssi) + " dBm"},
-                             {"SEC :", String(ap.sec)},
+                             {"VEND:", vendStr},
+                             {"RF  :", "CH " + String(ap.ch) + " | " + String(ap.rssi) + " dBm"},
+                             {"SEC :", String(ap.sec) + (ap.sameSsidCount > 1 ? (" (x" + String(ap.sameSsidCount) + " APs)") : "")},
+                             {"RISK:", auditRiskReason(ap)},
                          },
-                         "PASSIVE BEACON RECORD",
+                         auditRemediationBadge(ap),
                          "Tap screen or OK to return"
                      );
                  }}
@@ -383,8 +724,12 @@ void runWifiSurveyLab() {
         }
         menuOpts.push_back({"Back", []() {}});
 
-        const int sel = loopOptions(menuOpts, MENU_TYPE_SUBMENU, "Wi-Fi Survey (0 TX)", 0, false);
+        const String title = "Wi-Fi Audit (" + String(aps.size()) + " APs)";
+        const int sel = loopOptions(menuOpts, MENU_TYPE_SUBMENU, title.c_str(), 0, false);
         if (sel < 0 || sel == (int)menuOpts.size() - 1) { break; }
+        if (needRescan) {
+            if (!runPassiveScan(aps, chCounts)) { break; }
+        }
     }
     if (!wifiConnected) { wifiDisconnect(); }
 }

@@ -38,5 +38,6 @@ uint8_t getPwngridTotalPeers();
 String getPwngridLastFriendName();
 signed int getPwngridClosestRssi();
 void checkPwngridGoneFriends();
+void processPwngridQueue();
 void clearPwngridPeers();
 #endif

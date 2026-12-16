@@ -20,4 +20,7 @@ void showEyeOfRaAbout();
 void runWifiSurveyLab();
 void runSdStorageCheck();
 
+const char *lookupVendorOffline(const uint8_t mac[6]);
+String lookupVendorOfflineStr(const String &mac);
+
 } // namespace eye_of_ra

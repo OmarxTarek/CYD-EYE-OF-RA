@@ -12,6 +12,8 @@
 #include <Arduino.h>
 #include <algorithm>
 #include <map>
+#include <memory>
+#include <new>
 #include <set>
 #include <vector>
 
@@ -179,6 +181,7 @@ static void reconPhase(BruceState &s) {
     }
 
     if (s.reconIdx >= nCh) {
+        processPwngridQueue();
         std::map<uint8_t, int> chanCount;
         for (const auto &b : registeredBeacons) { chanCount[b.channel]++; }
 
@@ -234,6 +237,10 @@ static void interactPhase(BruceState &s) {
 
             for (const auto &beacon : registeredBeacons) {
                 if (beacon.channel != currentChan) continue;
+                if (check(EscPress)) {
+                    pwnagotchi_exit = true;
+                    break;
+                }
                 if (check(SelPress)) break;
                 if (pwnagotchi_exit) break;
 
@@ -368,8 +375,17 @@ void brucegotchi_start() {
     TouchFooter();
 #endif
 
-    // --- State machine ---
-    BruceState s;
+    // --- State machine (heap-allocated to keep loopTask stack small) ---
+    std::unique_ptr<BruceState> sPtr(new (std::nothrow) BruceState());
+    if (!sPtr) {
+        esp_wifi_set_promiscuous(false);
+        esp_wifi_set_promiscuous_rx_cb(nullptr);
+        wifiDisconnect();
+        clearPwngridPeers();
+        displayError("Low RAM for RaGotchi", true);
+        return;
+    }
+    BruceState &s = *sPtr;
     s.phase = BrucePhase::RECON;
     s.phaseStart = millis();
     s.lastAdvertise = 0;
@@ -385,24 +401,33 @@ void brucegotchi_start() {
     updateUi(true);
     s.phaseStart = millis();
     s.reconIdx = 0;
+    (void)check(EscPress);
+    (void)check(SelPress);
 
     while (true) {
         // --- Global exit checks ---
         if (check(EscPress) || pwnagotchi_exit) break;
 
-        // --- Menu trigger ---
+        // --- Drain raw AP/Pwngrid RX ring and parse JSON safely on loopTask ---
+        processPwngridQueue();
+
+        // --- Menu trigger (local vector avoids mutating global options) ---
         if (check(SelPress)) {
             String channel_status = use_all_channels ? "All Ch: ON" : "All Ch: OFF";
-            options = {
+            std::vector<Option> pwnMenu = {
                 {"Find friends", yield},
                 {"Pwngrid spam", send_pwnagotchi_beacon_main},
-                {channel_status.c_str(), toggle_all_channels},
+                {channel_status, toggle_all_channels},
                 {"Main Menu", lambdaHelper(set_pwnagotchi_exit, true)},
             };
-            loopOptions(options);
+            loopOptions(pwnMenu, MENU_TYPE_SUBMENU, "RaGotchi");
+            if (pwnagotchi_exit) break;
             tft.fillScreen(bruceConfig.bgColor);
             drawTopCanvas();
             drawBottomCanvas();
+#if defined(HAS_TOUCH)
+            TouchFooter();
+#endif
             updateUi(true);
             s.phaseStart = millis();
             s.lastAdvertise = 0;
@@ -413,7 +438,7 @@ void brucegotchi_start() {
             s.prevHS = num_HS;
             setMood(0, "(0__0)", "Got handshake!");
             updateUi(true);
-            vTaskDelay(800 / portTICK_PERIOD_MS);
+            vTaskDelay(pdMS_TO_TICKS(800));
         }
 
         // --- Dispatch current phase ---
@@ -426,11 +451,12 @@ void brucegotchi_start() {
         // --- Periodic UI update ---
         static unsigned long lastUiUpdate = 0;
         if (millis() - lastUiUpdate > 2000) {
+            checkPwngridGoneFriends();
             updateUi(true);
             lastUiUpdate = millis();
         }
 
-        vTaskDelay(20 / portTICK_RATE_MS);
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 
     // Cleanup — everything must be fully stopped

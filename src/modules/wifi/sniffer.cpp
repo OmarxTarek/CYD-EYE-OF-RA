@@ -204,17 +204,15 @@ static void cleanupStaleBeacons();
 static size_t countActiveBeaconsOnChannel(uint8_t channel);
 static std::vector<String> recentSsidsOnChannel(uint8_t channel, size_t maxItems = 5);
 
-// --Deauth sent clean
+// --Deauth sent toast state (positions computed dynamically from live tftWidth/tftHeight)
 bool deauth_displayed = false;
 unsigned long deauth_display_ts = 0;
 const unsigned long DEAUTH_MSG_MS = 1500; // how long to keep message visible (ms)
 
-// message position/size (tweak width/height if needed)
-const int DEAUTH_MSG_X = 10;
-const int DEAUTH_MSG_Y = tftHeight - 27;
-const int DEAUTH_MSG_W = 75;
-const int DEAUTH_MSG_H = 8;
-const uint16_t DEAUTH_BG = TFT_BLACK; // background color used to clear the text
+static String clipSniffLine(const String &s, int maxChars) {
+    if (maxChars <= 3 || static_cast<int>(s.length()) <= maxChars) return s;
+    return s.substring(0, maxChars - 2) + "..";
+}
 
 //===== FUNCTIONS =====//
 
@@ -964,6 +962,7 @@ bool writeHeader(File file) {
 /* will be executed on every packet the ESP32 gets while being in promiscuous mode */
 // Sniffer callback
 void sniffer(void *buf, wifi_promiscuous_pkt_type_t type) {
+    if (!buf) { return; }
     if (!snifferQueue && !ensureSnifferBackend()) { return; }
     // If using LittleFS to save .pcaps and storage is exhausted, stop promiscuous mode
     if (isLittleFS && !littleFsSpaceAvailable) {
@@ -1143,6 +1142,10 @@ static void sendDeauthNow() {
     }
     Serial.println("<<---- Sending deauth packets ---->>");
     for (const auto &registeredBeacon : targets) {
+        if (check(EscPress)) {
+            returnToMenu = true;
+            break;
+        }
         memcpy(&ap_record.bssid, registeredBeacon.MAC, 6);
         wsl_bypasser_send_raw_frame(&ap_record, registeredBeacon.channel);
         send_raw_frame(deauth_frame, 26);
@@ -1151,9 +1154,6 @@ static void sendDeauthNow() {
         vTaskDelay(pdMS_TO_TICKS(2));
     }
     if (deauth_sent) {
-        tft.setTextSize(FP);
-        tft.setTextDatum(0);
-        tft.drawString("Deauth sent.", DEAUTH_MSG_X, DEAUTH_MSG_Y);
         deauth_displayed = true;
         deauth_display_ts = millis();
     }
@@ -1221,37 +1221,39 @@ void sniffer_setup() {
     beacon_frames = 0;
 
     /* setup wifi safely (works on repeated runs and ESP-IDF 5.5) */
+    // wifiDisconnect() above already stopped & deinited Wi-Fi cleanly; do not call esp_wifi_stop() before init.
     ensureWifiPlatform();
     nvs_flash_init();
     esp_wifi_set_promiscuous(false);
     esp_wifi_set_promiscuous_rx_cb(nullptr);
-    esp_wifi_stop();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     esp_err_t initErr = esp_wifi_init(&cfg);
     if (initErr != ESP_OK && initErr != ESP_ERR_WIFI_INIT_STATE) {
         displayError("WiFi init err " + String((int)initErr), true);
-        return;
+        goto Exit;
     }
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
 
-    wifi_config_t wifi_config = {};
-    strlcpy((char *)wifi_config.ap.ssid, "EyeOfRaSniff", sizeof(wifi_config.ap.ssid));
-    strlcpy((char *)wifi_config.ap.password, "eyeofra0", sizeof(wifi_config.ap.password));
-    wifi_config.ap.ssid_len = strlen("EyeOfRaSniff");
-    wifi_config.ap.channel = 1;                   // Channel
-    wifi_config.ap.authmode = WIFI_AUTH_WPA2_PSK; // auth mode
-    wifi_config.ap.ssid_hidden = 1;               // 1 to hidden SSID, 0 to visible
-    wifi_config.ap.max_connection = 2;            // Max connections
-    wifi_config.ap.beacon_interval = 100;         // beacon interval in ms
+    {
+        wifi_config_t wifi_config = {};
+        strlcpy((char *)wifi_config.ap.ssid, "EyeOfRaSniff", sizeof(wifi_config.ap.ssid));
+        strlcpy((char *)wifi_config.ap.password, "eyeofra0", sizeof(wifi_config.ap.password));
+        wifi_config.ap.ssid_len = strlen("EyeOfRaSniff");
+        wifi_config.ap.channel = 1;                   // Channel
+        wifi_config.ap.authmode = WIFI_AUTH_WPA2_PSK; // auth mode
+        wifi_config.ap.ssid_hidden = 1;               // 1 to hidden SSID, 0 to visible
+        wifi_config.ap.max_connection = 2;            // Max connections
+        wifi_config.ap.beacon_interval = 100;         // beacon interval in ms
 
-    if (esp_wifi_set_mode(WIFI_MODE_AP) != ESP_OK ||
-        esp_wifi_set_config(WIFI_IF_AP, &wifi_config) != ESP_OK || esp_wifi_start() != ESP_OK) {
-        // Fallback to STA mode if AP config is rejected
-        esp_wifi_set_mode(WIFI_MODE_STA);
-        if (esp_wifi_start() != ESP_OK) {
-            displayError("WiFi start failed", true);
-            return;
+        if (esp_wifi_set_mode(WIFI_MODE_AP) != ESP_OK ||
+            esp_wifi_set_config(WIFI_IF_AP, &wifi_config) != ESP_OK || esp_wifi_start() != ESP_OK) {
+            // Fallback to STA mode if AP config is rejected
+            esp_wifi_set_mode(WIFI_MODE_STA);
+            if (esp_wifi_start() != ESP_OK) {
+                displayError("WiFi start failed", true);
+                goto Exit;
+            }
         }
     }
     esp_wifi_set_ps(WIFI_PS_NONE);
@@ -1260,7 +1262,11 @@ void sniffer_setup() {
     esp_wifi_set_channel(all_wifi_channels[ch], WIFI_SECOND_CHAN_NONE);
 
     Serial.println("Sniffer started!");
-    vTaskDelay(1000 / portTICK_RATE_MS);
+    vTaskDelay(pdMS_TO_TICKS(150));
+    (void)check(EscPress);
+    (void)check(SelPress);
+    (void)check(PrevPress);
+    (void)check(NextPress);
 
     if (isLittleFS && !checkLittleFsSize()) {
         littleFsWasFull = true; // storage triggered exit
@@ -1273,11 +1279,17 @@ void sniffer_setup() {
     num_HS = 0;
     packet_counter = 0;
     deauth_tmp = millis();
+    deauth_displayed = false;
     // Prepare deauth frame for each AP record
     memcpy(deauth_frame, deauth_frame_default, sizeof(deauth_frame_default));
     // Main sniffer loop
 
     for (;;) {
+        // Instant Escape / TouchFooter ESC exit checked first every cycle
+        if (check(EscPress)) {
+            returnToMenu = true;
+            break;
+        }
         if (returnToMenu) {
             if (littleFsWasFull) {
                 Serial.println("Not enough space on LittleFS");
@@ -1304,7 +1316,7 @@ void sniffer_setup() {
         }
 
         if (PrevPress) {
-#if !defined(HAS_KEYBOARD) && !defined(HAS_ENCODER)
+#if !defined(HAS_KEYBOARD) && !defined(HAS_ENCODER) && !defined(HAS_TOUCH)
             LongPress = true;
             long _tmp = millis();
             while (PrevPress) {
@@ -1319,32 +1331,22 @@ void sniffer_setup() {
                         getColorVariation(bruceConfig.priColor),
                         bruceConfig.bgColor
                     );
-                vTaskDelay(10 / portTICK_RATE_MS);
+                vTaskDelay(pdMS_TO_TICKS(10));
             }
             if (millis() - _tmp > 700) { // longpress detected to exit
                 returnToMenu = true;
-                _pcap_file.close();
                 break;
             }
 #endif
-            check(PrevPress);
+            (void)check(PrevPress);
             if (ch == 0) ch = sizeof(all_wifi_channels) - 1;
             else ch--; // decrease channel
             esp_wifi_set_channel(all_wifi_channels[ch], WIFI_SECOND_CHAN_NONE);
             redraw = true;
         }
 
-#if defined(HAS_KEYBOARD) || defined(T_EMBED) || defined(HAS_TOUCH)
-        // Dedicated Escape / touch footer ESC button
-        if (check(EscPress)) {
-            returnToMenu = true;
-            _pcap_file.close();
-            break;
-        }
-#endif
-
-        if (check(SelPress)) { // pressed ok - show menu
-            options = {
+        if (check(SelPress)) { // pressed SEL - show local submenu
+            std::vector<Option> sniffMenu = {
                 {"New File",
                  [=]() {
                      sniffer_wait_for_flush(1000);
@@ -1373,8 +1375,8 @@ void sniffer_setup() {
                      loopOptions(modeOptions, MENU_TYPE_SUBMENU, "Capture Mode");
                      redraw = true;
                  }                                                                                        },
-                {deauth ? "Disable deauth attack" : "Enable deauth attack", [&]() { deauth = !deauth; }   },
-                {"Deauth Now",                                              [&]() { sendDeauthNow(); }    },
+                {deauth ? "Deauth: ON" : "Deauth: OFF", [&]() { deauth = !deauth; }                       },
+                {"Deauth Now",                          [&]() { sendDeauthNow(); }                        },
                 {"Reset Counters",
                  [&]() {
                      packet_counter = 0;
@@ -1392,10 +1394,11 @@ void sniffer_setup() {
                      sniffer_reset_handshake_cache();
                      deauth_tmp = millis();
                  }                                                                                        },
-                {"Exit Sniffer",                                            [&]() { returnToMenu = true; }},
+                {"Exit Sniffer",                        [&]() { returnToMenu = true; }                    },
             };
-            loopOptions(options);
+            loopOptions(sniffMenu, MENU_TYPE_SUBMENU, "Sniffer Menu");
             clearScreen = true;
+            redraw = true;
         }
 
         // perform stale-beacon cleanup every 5s
@@ -1404,17 +1407,41 @@ void sniffer_setup() {
             lastBeaconCleanup = currentTime;
         }
 
-        if (redraw) { // Redraw UI
+        if (redraw) { // Redraw UI cleanly for both 240x320 Portrait and 320x240 Landscape
             redraw = false;
-            // calculate run time
-            uint32_t runtime = (millis() - start_time) / 1000;
-
             if (returnToMenu) goto Exit;
-            tft.drawPixel(0, 0, 0);
-            drawMainBorderWithTitle("pcap sniffer", clearScreen); // Clear Screen and redraw border
-            clearScreen = false;
+
+            const uint32_t runtime = (millis() - start_time) / 1000;
+            const int innerX = BORDER_PAD_X;
+            const int innerW = tftWidth - 2 * BORDER_PAD_X;
+            const int maxChars = innerW / (LW * FP);
+            const int bodyY = BORDER_PAD_Y + FM * LH + 4;
+            const int lineStep = LH * FP + 3;
+            const int stripH = LH * FP + 4;
+            const int stripY = tftHeight - BORDER_OFFSET_FROM_SCREEN_EDGE - stripH - 2;
+            const int pktY = stripY - (LH * FP + 4);
+            const int bodyH = (pktY - 2) - bodyY;
+
+            if (clearScreen) {
+                drawMainBorderWithTitle("pcap sniffer", true);
+                clearScreen = false;
+            }
+            if (bodyH > 0) {
+                tft.fillRect(innerX, bodyY, innerW, bodyH, bruceConfig.bgColor);
+            }
+
             tft.setTextSize(FP);
+            tft.setTextDatum(0);
             tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+
+            int curY = bodyY;
+            auto drawRow = [&](const String &line, uint16_t fg, uint16_t bg) {
+                if (curY + LH * FP > pktY - 2) return;
+                tft.setTextColor(fg, bg);
+                tft.drawString(clipSniffLine(line, maxChars), innerX, curY, 1);
+                curY += lineStep;
+            };
+
             String activeFile = "File: ";
             if (sniffer_get_mode() == SnifferMode::Full && rawCaptureEnabled()) {
                 activeFile += FileSys + ":" + filename;
@@ -1423,59 +1450,75 @@ void sniffer_setup() {
             } else {
                 activeFile += "handshake pcaps";
             }
-            padprintln(activeFile);
-            padprintln("Sniffer Mode: " + currentModeString());
+            drawRow(activeFile, bruceConfig.priColor, bruceConfig.bgColor);
+            drawRow("Mode: " + currentModeString(), bruceConfig.priColor, bruceConfig.bgColor);
+
             if (deauth) {
-                tft.setTextColor(bruceConfig.bgColor, bruceConfig.priColor);
-                padprintln(
-                    "Deauth: in " + String((DEAUTH_INTERVAL - (millis() - deauth_tmp)) / 1000) + "s, total " +
-                    String(deauth_counter) + " pkts sent"
+                unsigned long remMs =
+                    (millis() - deauth_tmp < DEAUTH_INTERVAL) ? (DEAUTH_INTERVAL - (millis() - deauth_tmp)) : 0;
+                drawRow(
+                    "Deauth: " + String(remMs / 1000) + "s | Sent: " + String(deauth_counter),
+                    bruceConfig.bgColor,
+                    bruceConfig.priColor
                 );
-                tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+            } else {
+                drawRow("Silent mode (SEL: Menu)", bruceConfig.secColor, bruceConfig.bgColor);
+            }
 
-            } else padprintln("Silent mode.");
-
-            padprintln("Run time " + String(runtime / 60) + ":" + String(runtime % 60));
-
-            // New: show beacon counts and recent SSIDs
-            size_t activeOnChannel = countActiveBeaconsOnChannel(all_wifi_channels[ch]);
-            padprintln(
-                "Beacons " + String(beacon_frames) + " tot. /" + String(registeredBeacons.size()) +
-                " cached / ch " + String(activeOnChannel) + " active"
+            char timeBuf[16];
+            snprintf(timeBuf, sizeof(timeBuf), "%lu:%02lu", runtime / 60UL, runtime % 60UL);
+            drawRow(
+                "Time: " + String(timeBuf) + " | Pkts: " + String(packet_counter),
+                bruceConfig.priColor,
+                bruceConfig.bgColor
             );
 
-            // show a short list of recent SSIDs on this channel (comma-separated)
+            size_t activeOnChannel = countActiveBeaconsOnChannel(all_wifi_channels[ch]);
+            drawRow(
+                "Bcn:" + String(beacon_frames) + " AP:" + String(registeredBeacons.size()) +
+                    " ChAP:" + String(activeOnChannel),
+                bruceConfig.priColor,
+                bruceConfig.bgColor
+            );
+
+            // Show recent SSIDs on this channel (bounded cleanly above pktY)
             std::vector<String> recentSsids = recentSsidsOnChannel(all_wifi_channels[ch], 5);
             if (!recentSsids.empty()) {
                 String s = "SSIDs: ";
                 for (size_t i = 0; i < recentSsids.size(); ++i) {
+                    if (static_cast<int>(s.length() + recentSsids[i].length() + 2) > maxChars) {
+                        drawRow(s, bruceConfig.secColor, bruceConfig.bgColor);
+                        s = "  ";
+                    }
                     s += recentSsids[i];
                     if (i + 1 < recentSsids.size()) s += ", ";
                 }
-                padprintln(s);
+                if (s.length() > 2) { drawRow(s, bruceConfig.secColor, bruceConfig.bgColor); }
             }
 
-            // make a nice reverse video bar
-            tft.setTextColor(bruceConfig.bgColor, bruceConfig.priColor);
-            tft.drawRightString(
-                "Ch" +
-                    String(
-                        all_wifi_channels[ch] < 10    ? "  "
-                        : all_wifi_channels[ch] < 100 ? " "
-                                                      : ""
-                    ) +
-                    String(all_wifi_channels[ch]) + " (Next)",
-                tftWidth - 10,
-                tftHeight - 18,
-                1
-            );
-            tft.drawString(
-                " EAPOL: " + String(num_EAPOL) + " HS: " + String(num_HS) + " ", 10, tftHeight - 18
-            );
-            tft.drawCentreString("Packets " + String(packet_counter), tftWidth / 2, tftHeight - 26, 1);
-        }
+            // Hint / deauth toast row cleanly above the bottom status bar
+            tft.fillRect(innerX, pktY, innerW, LH * FP + 2, bruceConfig.bgColor);
+            if (deauth_displayed) {
+                tft.setTextColor(TFT_RED, bruceConfig.bgColor);
+                tft.drawString("Deauth sent!", innerX, pktY, 1);
+            } else {
+                tft.setTextColor(bruceConfig.secColor, bruceConfig.bgColor);
+                tft.drawString("SEL:Menu ESC:Exit", innerX, pktY, 1);
+            }
+            tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+            tft.drawRightString("Pkts:" + String(packet_counter), innerX + innerW, pktY, 1);
 
-        if (currentTime - lastTime > 100) tft.drawPixel(0, 0, 0);
+            // Reverse-video bottom status bar (fits 240px Portrait & 320px Landscape)
+            tft.fillRect(innerX, stripY, innerW, stripH, bruceConfig.priColor);
+            tft.setTextColor(bruceConfig.bgColor, bruceConfig.priColor);
+            tft.drawString(
+                "EAPOL:" + String(num_EAPOL) + " HS:" + String(num_HS), innerX + 4, stripY + 2, 1
+            );
+            tft.drawRightString(
+                "CH " + String(all_wifi_channels[ch]) + " <P/N>", innerX + innerW - 4, stripY + 2, 1
+            );
+            tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+        }
 
         if ((rawCaptureEnabled() || deauthCaptureEnabled()) && currentTime - lastTime > 1000) {
             if (lockFileMutex(pdMS_TO_TICKS(50))) {
@@ -1489,14 +1532,12 @@ void sniffer_setup() {
         if (deauth && (millis() - deauth_tmp) > DEAUTH_INTERVAL) {
             sendDeauthNow();
             deauth_tmp = millis();
+            redraw = true;
         }
 
-        // clear the message after timeout so it disappears
+        // Clear the deauth toast after timeout
         if (deauth_displayed && (millis() - deauth_display_ts) > DEAUTH_MSG_MS) {
-            // erase the area where the message was (fill with background)
-            tft.fillRect(DEAUTH_MSG_X, DEAUTH_MSG_Y, DEAUTH_MSG_W, DEAUTH_MSG_H, DEAUTH_BG);
             deauth_displayed = false;
-            // optionally force a redraw of other UI elements next cycle
             redraw = true;
         }
 
@@ -1504,7 +1545,7 @@ void sniffer_setup() {
             redraw = true;
             lastRedraw = millis();
         }
-        vTaskDelay(20 / portTICK_PERIOD_MS);
+        vTaskDelay(pdMS_TO_TICKS(15));
     }
 Exit:
     esp_wifi_set_promiscuous(false);
@@ -1513,7 +1554,7 @@ Exit:
     closeRawFile();
     closeDeauthFile();
     wifiDisconnect();
-    vTaskDelay(1 / portTICK_RATE_MS);
+    vTaskDelay(pdMS_TO_TICKS(10));
 }
 
 void setHandshakeSniffer() {

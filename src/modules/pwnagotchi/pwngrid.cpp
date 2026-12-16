@@ -13,7 +13,42 @@ Thanks to @bmorcelli (Pirata) for his help doing a better code.
 #include "../wifi/sniffer.h"
 #include "core/wifi/wifi_common.h"
 #include <algorithm>
+#include <memory>
+#include <new>
 #include <nvs_flash.h>
+
+static constexpr uint8_t kPwngridSrcMac[6] = {0xDE, 0xAD, 0xBE, 0xEF, 0xDE, 0xAD};
+static constexpr size_t kPwngridRawSlots = 4;
+static constexpr size_t kPwngridMaxPayload = 384;
+static constexpr size_t kApBeaconSlots = 16;
+static constexpr size_t kMaxRegisteredBeacons = 64;
+
+struct RawPwngridFrame {
+    int8_t rssi = -100;
+    uint16_t len = 0;
+    uint8_t data[kPwngridMaxPayload] = {0};
+};
+
+struct RawApBeacon {
+    uint8_t mac[6] = {0};
+    uint8_t channel = 1;
+};
+
+// Heap-allocated only while Pwngrid promiscuous RX is active (0 B static DRAM when idle).
+struct PwngridRxRing {
+    RawPwngridFrame grid[kPwngridRawSlots] = {};
+    uint8_t gridHead = 0;
+    uint8_t gridTail = 0;
+    uint8_t gridCount = 0;
+
+    RawApBeacon aps[kApBeaconSlots] = {};
+    uint8_t apHead = 0;
+    uint8_t apTail = 0;
+    uint8_t apCount = 0;
+};
+
+static PwngridRxRing *s_rxRing = nullptr;
+static portMUX_TYPE s_rxRingMux = portMUX_INITIALIZER_UNLOCKED;
 
 uint8_t pwngrid_friends_tot = 0;
 std::vector<pwngrid_peer> pwngrid_peers;
@@ -24,26 +59,24 @@ uint8_t getPwngridRunTotalPeers() { return pwngrid_friends_tot; }
 String getPwngridLastFriendName() { return pwngrid_last_friend_name; }
 std::vector<pwngrid_peer> getPwngridPeers() { return pwngrid_peers; }
 
-// Add pwngrid peers
+// Add pwngrid peers (called only on loopTask from processPwngridQueue)
 void add_new_peer(JsonDocument &json, signed int rssi) {
-    // Check if it exists in the list
-    bool exists = false;
-    for (auto peer_list : pwngrid_peers) {
-        if (peer_list.identity == json["identity"].as<String>()) {
-            exists = true;
+    String identity = json["identity"].as<String>();
+    for (auto &peer_list : pwngrid_peers) {
+        if (peer_list.identity == identity) {
             peer_list.last_ping = millis();
             peer_list.gone = false;
             peer_list.rssi = rssi;
             return;
         }
     }
-    // Check if doesn't exists AND there are room in RAM memory to save
-    if (!exists && pwngrid_peers.size() < 50) {
+    // Check if doesn't exist AND there is room in RAM memory to save
+    if (pwngrid_peers.size() < 50) {
         pwngrid_peers.push_back((pwngrid_peer){
             json["epoch"].as<int>(),
             json["face"].as<String>(),
             json["grid_version"].as<String>(),
-            json["identity"].as<String>(),
+            identity,
             json["name"].as<String>(),
             json["pwnd_run"].as<int>(),
             json["pwnd_tot"].as<int>(),
@@ -54,16 +87,23 @@ void add_new_peer(JsonDocument &json, signed int rssi) {
             rssi,
             millis(),
             false,
-        }); // Add the local object into the vector
-        // Update last friend and increment counter
+        });
         pwngrid_last_friend_name = json["name"].as<String>();
         pwngrid_friends_tot = pwngrid_peers.size();
     }
 }
 
-// Delete pwngrid peers
+// Delete pwngrid peers and free raw RX ring buffer
 void clearPwngridPeers() {
+    PwngridRxRing *oldRing = nullptr;
+    portENTER_CRITICAL(&s_rxRingMux);
+    oldRing = s_rxRing;
+    s_rxRing = nullptr;
+    portEXIT_CRITICAL(&s_rxRingMux);
+    delete oldRing;
+
     pwngrid_peers.clear();
+    pwngrid_peers.shrink_to_fit();
     pwngrid_friends_tot = 0;
     pwngrid_last_friend_name = "";
 }
@@ -92,8 +132,6 @@ const uint8_t pwngrid_beacon_raw[] = {
 };
 
 const int raw_beacon_len = sizeof(pwngrid_beacon_raw);
-
-esp_err_t esp_wifi_80211_tx(wifi_interface_t ifx, const void *buffer, int len, bool en_sys_seq);
 
 esp_err_t pwngridAdvertise(uint8_t channel, const String &face) {
     static uint8_t _chan = 1;
@@ -172,135 +210,155 @@ esp_err_t pwngridAdvertise(uint8_t channel, const String &face) {
     return result;
 }
 
-const int away_threshold = 120000;
+const unsigned long away_threshold = 120000;
 
 void checkPwngridGoneFriends() {
-    for (auto peer_list : pwngrid_peers) {
-        // Check if peer is away
-        int away_secs = peer_list.last_ping - millis();
-        if (away_secs > away_threshold) {
+    bool anyGone = false;
+    const unsigned long now = millis();
+    for (auto &peer_list : pwngrid_peers) {
+        if ((now - peer_list.last_ping) > away_threshold) {
             peer_list.gone = true;
-            delete_peer_gone();
-            return;
+            anyGone = true;
         }
     }
+    if (anyGone) { delete_peer_gone(); }
 }
 
 signed int getPwngridClosestRssi() {
     signed int closest = -1000;
 
-    for (auto peer_list : pwngrid_peers) {
-        // Check if peer is away
-        if (peer_list.gone == false && peer_list.rssi > closest) { closest = peer_list.rssi; }
+    for (const auto &peer_list : pwngrid_peers) {
+        if (!peer_list.gone && peer_list.rssi > closest) { closest = peer_list.rssi; }
     }
 
     return closest;
 }
 
-// Detect pwnagotchi adapted from Marauder
-// https://github.com/justcallmekoko/ESP32Marauder/wiki/detect-pwnagotchi
-// https://github.com/justcallmekoko/ESP32Marauder/blob/master/esp32_marauder/WiFiScan.cpp#L2255
-typedef struct {
-    int16_t fctl;
-    int16_t duration;
-    uint8_t da;
-    uint8_t sa;
-    uint8_t bssid;
-    int16_t seqctl;
-    unsigned char payload[];
-} __attribute__((packed)) WifiMgmtHdr;
-
-typedef struct {
-    uint8_t payload[0];
-    WifiMgmtHdr hdr;
-} wifi_ieee80211_packet_t;
-
-void getMAC(char *addr, uint8_t *data, uint16_t offset) {
-    sprintf(
-        addr,
-        "%02x:%02x:%02x:%02x:%02x:%02x",
-        data[offset + 0],
-        data[offset + 1],
-        data[offset + 2],
-        data[offset + 3],
-        data[offset + 4],
-        data[offset + 5]
-    );
-}
-
+// Tiny zero-allocation promiscuous RX callback (runs on 3.5 KB Wi-Fi task stack):
+// Zero String, zero JsonDocument, zero std::set, zero sprintf/Serial/TFT/SD.
+// Buffers raw AP MACs and raw Pwngrid beacon payload bytes for parsing on loopTask.
 void pwnSnifferCallback(void *buf, wifi_promiscuous_pkt_type_t type) {
+    if (buf == nullptr) return;
     sniffer(buf, type);
-    wifi_promiscuous_pkt_t *snifferPacket = (wifi_promiscuous_pkt_t *)buf;
-    WifiMgmtHdr *frameControl = (WifiMgmtHdr *)snifferPacket->payload;
+
+    const wifi_promiscuous_pkt_t *snifferPacket = static_cast<const wifi_promiscuous_pkt_t *>(buf);
+    const int sigLen = snifferPacket->rx_ctrl.sig_len;
+    if (sigLen < 24) return;
 
     const uint8_t *frame = snifferPacket->payload;
-    const uint16_t frameCtrl = (uint16_t)frame[0] | ((uint16_t)frame[1] << 8);
+    const uint16_t frameCtrl = static_cast<uint16_t>(frame[0]) | (static_cast<uint16_t>(frame[1]) << 8);
     const uint8_t frameType = (frameCtrl & 0x0C) >> 2;
     const uint8_t frameSubType = (frameCtrl & 0xF0) >> 4;
+    if (frameType != 0x00 || frameSubType != 0x08) return;
 
-    if (frameType == 0x00 && frameSubType == 0x08) {
-        const uint8_t *addr1 = snifferPacket->payload + 4;  // Adresse du destinataire (Adresse 1)
-        const uint8_t *addr2 = snifferPacket->payload + 10; // Adresse de l'expéditeur (Adresse 2)
-        const uint8_t *bssid = snifferPacket->payload + 16; // Adresse BSSID (Adresse 3)
-        const uint8_t *apAddr;
+    const uint8_t *addr1 = frame + 4;
+    const uint8_t *addr2 = frame + 10;
+    const uint8_t *bssid = frame + 16;
+    const uint8_t *apAddr = (memcmp(addr1, bssid, 6) == 0) ? addr1 : addr2;
 
-        if (memcmp(addr1, bssid, 6) == 0) {
-            apAddr = addr1;
-        } else {
-            apAddr = addr2;
+    const bool isPwngrid = (type == WIFI_PKT_MGMT && frame[0] == 0x80 && sigLen > 42 &&
+                            memcmp(addr2, kPwngridSrcMac, 6) == 0);
+
+    portENTER_CRITICAL(&s_rxRingMux);
+    if (s_rxRing != nullptr) {
+        if (s_rxRing->apCount < kApBeaconSlots) {
+            RawApBeacon &slot = s_rxRing->aps[s_rxRing->apHead];
+            memcpy(slot.mac, apAddr, 6);
+            slot.channel = ch;
+            s_rxRing->apHead = static_cast<uint8_t>((s_rxRing->apHead + 1) % kApBeaconSlots);
+            s_rxRing->apCount++;
         }
-        BeaconList Beacon;
-        memcpy(Beacon.MAC, apAddr, 6);
-        Beacon.channel = ch;
-        if (registeredBeacons.find(Beacon) == registeredBeacons.end()) {
-            registeredBeacons.insert(Beacon); // Save a new MAC to Deauth
+
+        if (isPwngrid) {
+            int payloadLen = (sigLen - 4) - 38;
+            if (payloadLen > 0) {
+                if (payloadLen > static_cast<int>(kPwngridMaxPayload)) {
+                    payloadLen = static_cast<int>(kPwngridMaxPayload);
+                }
+                RawPwngridFrame &gslot = s_rxRing->grid[s_rxRing->gridHead];
+                gslot.rssi = static_cast<int8_t>(snifferPacket->rx_ctrl.rssi);
+                gslot.len = static_cast<uint16_t>(payloadLen);
+                memcpy(gslot.data, frame + 38, static_cast<size_t>(payloadLen));
+                s_rxRing->gridHead = static_cast<uint8_t>((s_rxRing->gridHead + 1) % kPwngridRawSlots);
+                if (s_rxRing->gridCount < kPwngridRawSlots) {
+                    s_rxRing->gridCount++;
+                } else {
+                    s_rxRing->gridTail = static_cast<uint8_t>((s_rxRing->gridTail + 1) % kPwngridRawSlots);
+                }
+            }
+        }
+    }
+    portEXIT_CRITICAL(&s_rxRingMux);
+}
+
+// Drain buffered AP beacons and parse Pwngrid JSON payloads safely on loopTask.
+void processPwngridQueue() {
+    // 1. Drain discovered AP beacons into registeredBeacons
+    for (size_t n = 0; n < kApBeaconSlots; ++n) {
+        RawApBeacon ap;
+        bool hasAp = false;
+        portENTER_CRITICAL(&s_rxRingMux);
+        if (s_rxRing != nullptr && s_rxRing->apCount > 0) {
+            ap = s_rxRing->aps[s_rxRing->apTail];
+            s_rxRing->apTail = static_cast<uint8_t>((s_rxRing->apTail + 1) % kApBeaconSlots);
+            s_rxRing->apCount--;
+            hasAp = true;
+        }
+        portEXIT_CRITICAL(&s_rxRingMux);
+        if (!hasAp) break;
+
+        if (registeredBeacons.size() < kMaxRegisteredBeacons) {
+            BeaconList beacon;
+            memcpy(beacon.MAC, ap.mac, 6);
+            beacon.channel = ap.channel;
+            registeredBeacons.insert(beacon);
         }
     }
 
-    String src = "";
-    String essid = "";
+    // 2. Drain raw Pwngrid beacons and parse JSON on loopTask (heap temp keeps stack tiny;
+    //    allocate strictly outside the spinlock critical section).
+    std::unique_ptr<RawPwngridFrame> tmpFrame;
+    for (size_t n = 0; n < kPwngridRawSlots; ++n) {
+        bool pending = false;
+        portENTER_CRITICAL(&s_rxRingMux);
+        pending = (s_rxRing != nullptr && s_rxRing->gridCount > 0);
+        portEXIT_CRITICAL(&s_rxRingMux);
+        if (!pending) break;
 
-    if (type == WIFI_PKT_MGMT) {
-        // Remove frame check sequence bytes
-        int len = snifferPacket->rx_ctrl.sig_len - 4;
-        if (len < 38) return;
-        int fctl = ntohs(frameControl->fctl);
-        const wifi_ieee80211_packet_t *ipkt = (wifi_ieee80211_packet_t *)snifferPacket->payload;
-        const WifiMgmtHdr *hdr = &ipkt->hdr;
+        if (!tmpFrame) {
+            tmpFrame.reset(new (std::nothrow) RawPwngridFrame());
+            if (!tmpFrame) break;
+        }
 
-        // if ((snifferPacket->payload[0] == 0x80) && (buf == 0)) {
-        if ((snifferPacket->payload[0] == 0x80)) {
-            char addr[] = "00:00:00:00:00:00";
-            getMAC(addr, snifferPacket->payload, 10);
-            src.concat(addr);
-            if (src == "de:ad:be:ef:de:ad") {
-                // Just grab the first 255 bytes of the pwnagotchi beacon
-                // because that is where the name is
-                essid.reserve(len > 38 ? len - 38 : 0);
-                for (int i = 38; i < len; i++) {
-                    if (isAscii(snifferPacket->payload[i])) { essid += (char)snifferPacket->payload[i]; }
-                }
+        bool hasGrid = false;
+        portENTER_CRITICAL(&s_rxRingMux);
+        if (s_rxRing != nullptr && s_rxRing->gridCount > 0) {
+            *tmpFrame = s_rxRing->grid[s_rxRing->gridTail];
+            s_rxRing->gridTail = static_cast<uint8_t>((s_rxRing->gridTail + 1) % kPwngridRawSlots);
+            s_rxRing->gridCount--;
+            hasGrid = true;
+        }
+        portEXIT_CRITICAL(&s_rxRingMux);
+        if (!hasGrid) break;
 
-                JsonDocument sniffed_json; // ArduinoJson v6s
-                DeserializationError result = deserializeJson(sniffed_json, essid);
-
-                if (result == DeserializationError::Ok) {
-                    // Serial.println("\nSuccessfully parsed json");
-                    // serializeJson(json, Serial);  // ArduinoJson v6
-                    add_new_peer(sniffed_json, snifferPacket->rx_ctrl.rssi);
-                } else if (result == DeserializationError::IncompleteInput) {
-                    Serial.println("Deserialization error: incomplete input");
-                } else if (result == DeserializationError::NoMemory) {
-                    Serial.println("Deserialization error: no memory");
-                } else if (result == DeserializationError::InvalidInput) {
-                    Serial.println("Deserialization error: invalid input");
-                } else if (result == DeserializationError::TooDeep) {
-                    Serial.println("Deserialization error: too deep");
-                } else {
-                    Serial.println(essid);
-                    Serial.println("Deserialization error");
-                }
+        String essid;
+        essid.reserve(tmpFrame->len);
+        for (uint16_t i = 0; i < tmpFrame->len; ++i) {
+            const uint8_t b = tmpFrame->data[i];
+            // Skip continuation Pwngrid IE tag header (0xDE <len>) inserted every 255 bytes
+            if (b == 0xDE && (i + 1) < tmpFrame->len) {
+                ++i;
+                continue;
             }
+            if (isAscii(b)) { essid += static_cast<char>(b); }
+        }
+
+        JsonDocument sniffed_json;
+        DeserializationError result = deserializeJson(sniffed_json, essid);
+        if (result == DeserializationError::Ok) {
+            add_new_peer(sniffed_json, tmpFrame->rssi);
+        } else {
+            Serial.printf("[pwngrid] JSON parse error: %s\n", result.c_str());
         }
     }
 }
@@ -310,6 +368,14 @@ const wifi_promiscuous_filter_t filter = {
 };
 
 void initPwngrid() {
+    PwngridRxRing *newRing = new (std::nothrow) PwngridRxRing();
+    PwngridRxRing *oldRing = nullptr;
+    portENTER_CRITICAL(&s_rxRingMux);
+    oldRing = s_rxRing;
+    s_rxRing = newRing;
+    portEXIT_CRITICAL(&s_rxRingMux);
+    delete oldRing;
+
     ensureWifiPlatform();
     (void)nvs_flash_init();
     wifi_init_config_t WIFI_INIT_CONFIG = WIFI_INIT_CONFIG_DEFAULT();
@@ -336,6 +402,6 @@ void initPwngrid() {
     esp_wifi_set_promiscuous_rx_cb(pwnSnifferCallback);
     esp_wifi_set_promiscuous(true);
     esp_wifi_set_channel(random(1, 12), WIFI_SECOND_CHAN_NONE);
-    vTaskDelay(1 / portTICK_RATE_MS);
+    vTaskDelay(pdMS_TO_TICKS(10));
 }
 #endif

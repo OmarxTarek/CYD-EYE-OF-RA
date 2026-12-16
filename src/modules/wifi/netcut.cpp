@@ -17,6 +17,8 @@
 #include <ArduinoJson.h>
 #include <LittleFS.h>
 #include <esp_wifi.h>
+#include <memory>
+#include <new>
 
 // Forward declarations
 void netcutTrollTimingMenu();
@@ -25,7 +27,8 @@ static void _activeLoop();
 // ============================================
 // FILE-SCOPED STATE (no global collision)
 // ============================================
-static NetCutDevice s_devices[NETCUT_MAX_DEVICES];
+// Heap-allocated only while NetCut is active to save ~4.3 KB of static internal DRAM.
+static std::unique_ptr<NetCutDevice[]> s_devices;
 static int s_deviceCount = 0;
 static uint8_t s_myMAC[6] = {0};
 static uint8_t s_gatewayMAC[6] = {0};
@@ -44,9 +47,45 @@ static std::vector<String> s_vipMacs;
 static netif_input_fn s_originalInput = nullptr;
 static struct netif *s_hookedNetif = nullptr;
 
-// ============================================
-// INTERNAL: SNI Parser for TLS ClientHello
-// ============================================
+static bool _ensureDevicesAllocated() {
+    if (s_devices) return true;
+    s_devices.reset(new (std::nothrow) NetCutDevice[NETCUT_MAX_DEVICES]());
+    if (!s_devices) {
+        s_deviceCount = 0;
+        return false;
+    }
+    return true;
+}
+
+static void _uninstallNetcutHook() {
+    if (s_hookedNetif && s_originalInput) {
+        LOCK_TCPIP_CORE();
+        s_hookedNetif->input = s_originalInput;
+        s_hookedNetif = nullptr;
+        s_originalInput = nullptr;
+        UNLOCK_TCPIP_CORE();
+        Serial.println("[NetCut] L2 Bridge Hook uninstalled.");
+    }
+}
+
+static void _releaseDevices() {
+    _uninstallNetcutHook();
+    s_deviceCount = 0;
+    s_cutAllActive = false;
+    s_trollAllActive = false;
+    s_devices.reset();
+    s_vipMacs.clear();
+    s_vipMacs.shrink_to_fit();
+}
+
+struct NetCutSessionGuard {
+    bool owned = false;
+    NetCutSessionGuard() : owned(!s_devices) {}
+    bool allocate() { return _ensureDevicesAllocated(); }
+    ~NetCutSessionGuard() {
+        if (owned) { _releaseDevices(); }
+    }
+};
 
 // ============================================
 // INTERNAL: Layer 2 Forwarding & DNS Sniper Hook
@@ -54,12 +93,14 @@ static struct netif *s_hookedNetif = nullptr;
 static err_t _netcutInputHook(struct pbuf *p, struct netif *inp) {
     if (!p) return s_originalInput ? s_originalInput(p, inp) : ERR_OK;
 
-    if (p->len >= sizeof(struct eth_hdr)) {
+    const NetCutDevice *devs = s_devices.get();
+    if (devs != nullptr && p->len >= sizeof(struct eth_hdr)) {
         struct eth_hdr *eth = (struct eth_hdr *)p->payload;
 
         // Check if source MAC is in our device list and marked as Cut
-        for (int i = 0; i < s_deviceCount; i++) {
-            if (s_devices[i].isCut && memcmp(eth->src.addr, s_devices[i].macBytes, 6) == 0) {
+        const int count = s_deviceCount;
+        for (int i = 0; i < count; i++) {
+            if (devs[i].isCut && memcmp(eth->src.addr, devs[i].macBytes, 6) == 0) {
                 pbuf_free(p);
                 return ERR_OK; // Drop the packet
             }
@@ -120,6 +161,7 @@ static void _sendARP(
 // INTERNAL: Read ARP table into device list
 // ============================================
 static void _readArpTable(struct netif *iface) {
+    if (!s_devices) return;
     for (uint32_t i = 0; i < ARP_TABLE_SIZE; i++) {
         ip4_addr_t *ip_ret = nullptr;
         eth_addr *eth_ret = nullptr;
@@ -215,6 +257,7 @@ void netcutLoadVipList() {
 }
 
 void netcutSaveVipList() {
+    if (!s_devices) return;
     // Rebuild VIP list from current devices
     s_vipMacs.clear();
     for (int i = 0; i < s_deviceCount; i++) {
@@ -238,6 +281,10 @@ void netcutSaveVipList() {
 // ============================================
 int netcutScanDevices() {
     if (!WiFi.isConnected()) return 0;
+    if (!_ensureDevicesAllocated()) {
+        displayError("Low RAM for NetCut", true);
+        return 0;
+    }
 
     struct netif *iface = _getStaNetif();
     if (!iface) {
@@ -334,7 +381,7 @@ int netcutScanDevices() {
 // ARP POISON (Cut)
 // ============================================
 void netcutPoisonDevice(int idx, int burstCount) {
-    if (idx < 0 || idx >= s_deviceCount || !s_gwMacValid) return;
+    if (!s_devices || idx < 0 || idx >= s_deviceCount || !s_gwMacValid) return;
     NetCutDevice &dev = s_devices[idx];
     if (dev.isVip) return;
 
@@ -357,7 +404,7 @@ void netcutPoisonDevice(int idx, int burstCount) {
 // ARP RESTORE (Resume)
 // ============================================
 void netcutRestoreDevice(int idx) {
-    if (idx < 0 || idx >= s_deviceCount || !s_gwMacValid) return;
+    if (!s_devices || idx < 0 || idx >= s_deviceCount || !s_gwMacValid) return;
     NetCutDevice &dev = s_devices[idx];
 
     struct netif *iface = _getStaNetif();
@@ -394,6 +441,7 @@ void netcutRestoreDevice(int idx) {
 // BULK OPERATIONS
 // ============================================
 void netcutCutAll() {
+    if (!s_devices) return;
     s_cutAllActive = true; // FLAG: new devices auto-join cut
     s_trollAllActive = false;
     for (int i = 0; i < s_deviceCount; i++) {
@@ -408,6 +456,7 @@ void netcutCutAll() {
 void netcutResumeAll() {
     s_cutAllActive = false;   // DISABLE auto-cut
     s_trollAllActive = false; // DISABLE auto-troll
+    if (!s_devices) return;
     for (int i = 0; i < s_deviceCount; i++) {
         if (s_devices[i].isCut || s_devices[i].isTroll) {
             s_devices[i].isCut = false;
@@ -423,7 +472,7 @@ void netcutResumeAll() {
 // VIP TOGGLE
 // ============================================
 void netcutToggleVip(int idx) {
-    if (idx < 0 || idx >= s_deviceCount) return;
+    if (!s_devices || idx < 0 || idx >= s_deviceCount) return;
     NetCutDevice &dev = s_devices[idx];
     dev.isVip = !dev.isVip;
     if (dev.isVip && (dev.isCut || dev.isTroll)) {
@@ -441,6 +490,7 @@ void netcutToggleVip(int idx) {
 // Handles troll timers. Exits on EscPress.
 // ============================================
 static void _activeLoop() {
+    if (!s_devices) return;
     if (!s_gwMacValid) {
         displayError("Gateway MAC unknown", true);
         return;
@@ -479,17 +529,19 @@ static void _activeLoop() {
     padprintln("");
     padprintln("Attack running...");
     padprintln("Targets: " + String(countActive()));
-    padprintln("");
-    padprintln("Press Esc/Back to STOP");
+    printCenterFootnote("ESC: Stop");
 
-    // Install L2 Bridge Hook
+    // Install L2 Bridge Hook under tcpip lock
     struct netif *hook_iface = _getStaNetif();
     if (hook_iface && !s_hookedNetif) {
+        LOCK_TCPIP_CORE();
         s_originalInput = hook_iface->input;
         s_hookedNetif = hook_iface;
         hook_iface->input = _netcutInputHook;
+        UNLOCK_TCPIP_CORE();
         Serial.println("[NetCut] L2 Bridge Hook installed.");
     }
+    (void)check(EscPress);
 
     while (!check(EscPress)) {
         // --- NON-BLOCKING ARP SCANNER (1 IP per 50ms, like original NetCut) ---
@@ -584,48 +636,48 @@ static void _activeLoop() {
                 }
             }
             const int _lh = (LH * FP + 2);
-            tft.fillRect(6, tftHeight - 6 * _lh, tftWidth - 12, 6 * _lh - 6, bruceConfig.bgColor);
-            tft.setTextSize(FP);
+            const int footTop = tftHeight - BORDER_PAD_X - FP * LH - 4;
+            const int statsH = 4 * _lh;
+            const int statsY = footTop - statsH;
+            if (statsY > BORDER_PAD_Y + FM * LH) {
+                tft.fillRect(BORDER_PAD_X, statsY, tftWidth - 2 * BORDER_PAD_X, statsH, bruceConfig.bgColor);
+                tft.setTextSize(FP);
 
-            // Troll timing info
-            if (trollN > 0) {
-                tft.setTextColor(TFT_YELLOW, bruceConfig.bgColor);
+                if (trollN > 0) {
+                    tft.setTextColor(TFT_YELLOW, bruceConfig.bgColor);
+                    tft.drawString(
+                        "Troll: " + String(s_trollOfflineMs / 1000) + "s OFF / " +
+                            String(s_trollOnlineMs / 1000) + "s ON",
+                        BORDER_PAD_X,
+                        statsY,
+                        1
+                    );
+                }
+
+                tft.setTextColor(TFT_RED, bruceConfig.bgColor);
                 tft.drawString(
-                    "Troll: " + String(s_trollOfflineMs / 1000) + "s OFF / " +
-                        String(s_trollOnlineMs / 1000) + "s ON",
-                    10,
-                    tftHeight - 6 * _lh,
+                    "CUT:" + String(cutN) + " Dev:" + String(s_deviceCount),
+                    BORDER_PAD_X,
+                    statsY + _lh,
                     1
                 );
+                tft.setTextColor(TFT_MAGENTA, bruceConfig.bgColor);
+                tft.drawString(
+                    "TRL:" + String(trollOff) + "off/" + String(trollOn) + "on",
+                    BORDER_PAD_X,
+                    statsY + 2 * _lh,
+                    1
+                );
+                tft.setTextColor(TFT_GREEN, bruceConfig.bgColor);
+                tft.drawString("Pkts:" + String(packetCount), BORDER_PAD_X, statsY + 3 * _lh, 1);
             }
-
-            tft.setTextColor(TFT_RED, bruceConfig.bgColor);
-            tft.drawString(
-                "CUT:" + String(cutN) + " Dev:" + String(s_deviceCount), 10, tftHeight - 5 * _lh, 1
-            );
-            tft.setTextColor(TFT_MAGENTA, bruceConfig.bgColor);
-            tft.drawString(
-                "TRL:" + String(trollOff) + "off/" + String(trollOn) + "on", 10, tftHeight - 4 * _lh, 1
-            );
-
-            // Draw SNIPER count
-            for (int i = 0; i < s_deviceCount; i++) tft.setTextColor(TFT_GREEN, bruceConfig.bgColor);
-            tft.drawString("Pkts:" + String(packetCount), 10, tftHeight - 3 * _lh, 1);
-
-            tft.setTextColor(TFT_DARKGREY, bruceConfig.bgColor);
-            tft.drawString("Esc=Stop", 10, tftHeight - 2 * _lh, 1);
         }
 
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 
-    // Uninstall L2 Bridge Hook
-    if (s_hookedNetif && s_originalInput) {
-        s_hookedNetif->input = s_originalInput;
-        s_hookedNetif = nullptr;
-        s_originalInput = nullptr;
-        Serial.println("[NetCut] L2 Bridge Hook uninstalled.");
-    }
+    // Uninstall L2 Bridge Hook safely under tcpip lock
+    _uninstallNetcutHook();
 
     // Aggressive restore ALL on exit
     // Aggressive restore only affected devices on exit
@@ -650,7 +702,7 @@ static void _activeLoop() {
 // TROLL MODE WRAPPERS
 // ============================================
 void netcutTrollDevice(int idx) {
-    if (idx < 0 || idx >= s_deviceCount) return;
+    if (!s_devices || idx < 0 || idx >= s_deviceCount) return;
     if (s_devices[idx].isVip) {
         displayWarning("VIP protected", true);
         return;
@@ -669,6 +721,7 @@ void netcutTrollDevice(int idx) {
 }
 
 void netcutTrollAll() {
+    if (!s_devices) return;
     // Show timing config first
     netcutTrollTimingMenu();
 
@@ -695,42 +748,38 @@ void netcutTrollTimingMenu() {
     bool done = false;
 
     while (!done) {
-        options.clear();
+        std::vector<Option> timingOptions;
+        timingOptions.reserve(4);
 
-        options.push_back({"Offline: " + String(offSec) + "s  [SET]", [&offSec]() {
-                               String val = num_keyboard(String(offSec), 3, "Offline (sec):");
-                               if (val == "\x1B") return;
-                               if (val.length() > 0) {
-                                   unsigned long v = val.toInt();
-                                   if (v >= 1 && v <= 300) offSec = v;
-                               }
-                               vTaskDelay(pdMS_TO_TICKS(500));
-                               while (check(AnyKeyPress))
-                                   vTaskDelay(pdMS_TO_TICKS(50)); // drain residual press
-                           }});
-        options.push_back({"Online: " + String(onSec) + "s  [SET]", [&onSec]() {
-                               String val = num_keyboard(String(onSec), 3, "Online (sec):");
-                               if (val == "\x1B") return;
-                               if (val.length() > 0) {
-                                   unsigned long v = val.toInt();
-                                   if (v >= 1 && v <= 300) onSec = v;
-                               }
-                               vTaskDelay(pdMS_TO_TICKS(500));
-                               while (check(AnyKeyPress))
-                                   vTaskDelay(pdMS_TO_TICKS(50)); // drain residual press
-                           }});
-        options.push_back({">> Save & Start <<", [&offSec, &onSec, &done]() {
-                               s_trollOfflineMs = offSec * 1000;
-                               s_trollOnlineMs = onSec * 1000;
-                               done = true;
-                           }});
-        options.push_back({"Cancel", [&done]() { done = true; }});
+        timingOptions.push_back({"Offline: " + String(offSec) + "s [SET]", [&offSec]() {
+                                     String val = num_keyboard(String(offSec), 3, "Offline (sec):");
+                                     if (val == "\x1B") return;
+                                     if (val.length() > 0) {
+                                         unsigned long v = val.toInt();
+                                         if (v >= 1 && v <= 300) offSec = v;
+                                     }
+                                     vTaskDelay(pdMS_TO_TICKS(200));
+                                     while (check(AnyKeyPress)) vTaskDelay(pdMS_TO_TICKS(20));
+                                 }});
+        timingOptions.push_back({"Online: " + String(onSec) + "s [SET]", [&onSec]() {
+                                     String val = num_keyboard(String(onSec), 3, "Online (sec):");
+                                     if (val == "\x1B") return;
+                                     if (val.length() > 0) {
+                                         unsigned long v = val.toInt();
+                                         if (v >= 1 && v <= 300) onSec = v;
+                                     }
+                                     vTaskDelay(pdMS_TO_TICKS(200));
+                                     while (check(AnyKeyPress)) vTaskDelay(pdMS_TO_TICKS(20));
+                                 }});
+        timingOptions.push_back({">> Save & Start <<", [&offSec, &onSec, &done]() {
+                                     s_trollOfflineMs = offSec * 1000;
+                                     s_trollOnlineMs = onSec * 1000;
+                                     done = true;
+                                 }});
+        timingOptions.push_back({"Cancel", [&done]() { done = true; }});
 
-        String title = "Troll: OFF=" + String(offSec) + "s ON=" + String(onSec) + "s";
-        loopOptions(options, MENU_TYPE_SUBMENU, title.c_str());
-        options.clear();
-
-        if (check(EscPress)) done = true;
+        String title = "Troll " + String(offSec) + "s/" + String(onSec) + "s";
+        if (loopOptions(timingOptions, MENU_TYPE_SUBMENU, title.c_str()) < 0) { done = true; }
     }
 }
 
@@ -738,11 +787,13 @@ void netcutTrollTimingMenu() {
 // PER-DEVICE ACTION SUBMENU
 // ============================================
 static void _deviceActionMenu(int idx) {
+    if (!s_devices || idx < 0 || idx >= s_deviceCount) return;
     bool stayInMenu = true;
 
     while (stayInMenu) {
         NetCutDevice &dev = s_devices[idx];
-        options.clear();
+        std::vector<Option> devOptions;
+        devOptions.reserve(5);
 
         String title = dev.ip.toString();
         if (dev.isVip) title += " [VIP]";
@@ -750,68 +801,57 @@ static void _deviceActionMenu(int idx) {
         if (dev.isTroll) title += " [TRL]";
 
         if (!dev.isVip) {
-            // TOGGLE CUT: single button to Cut or Resume
             String cutLabel = dev.isCut ? ">> Resume <<" : ">> Cut Device <<";
-            options.push_back({cutLabel, [idx]() {
-                                   NetCutDevice &d = s_devices[idx];
-                                   if (d.isCut) {
-                                       d.isCut = false;
-                                       d.isTroll = false;
-                                       d.isTrollOffline = false;
-                                       d.restoreUntil = millis() + 5000;
-                                       netcutRestoreDevice(idx);
-                                       displaySuccess("Restored: " + d.ip.toString(), true);
-                                   } else {
-                                       d.isCut = true;
-                                       d.isTroll = false;
-                                       netcutPoisonDevice(idx, 20);
-                                       displayWarning("Cut: " + d.ip.toString(), true);
-                                       _activeLoop();
-                                   }
-                               }});
+            devOptions.push_back({cutLabel, [idx]() {
+                                      NetCutDevice &d = s_devices[idx];
+                                      if (d.isCut) {
+                                          d.isCut = false;
+                                          d.isTroll = false;
+                                          d.isTrollOffline = false;
+                                          d.restoreUntil = millis() + 5000;
+                                          netcutRestoreDevice(idx);
+                                          displaySuccess("Restored: " + d.ip.toString(), true);
+                                      } else {
+                                          d.isCut = true;
+                                          d.isTroll = false;
+                                          netcutPoisonDevice(idx, 20);
+                                          displayWarning("Cut: " + d.ip.toString(), true);
+                                          _activeLoop();
+                                      }
+                                  }});
 
-            options.push_back({"Troll Mode", [idx, &stayInMenu]() {
-                                   netcutTrollDevice(idx);
-                                   // After troll active loop exits, stay in menu
-                               }});
-        } else {
-            if (dev.isCut) {
-                options.push_back({">> Resume <<", [idx]() {
-                                       s_devices[idx].isCut = false;
-                                       s_devices[idx].isTroll = false;
-                                       s_devices[idx].restoreUntil = millis() + 5000;
-                                       netcutRestoreDevice(idx);
-                                       displaySuccess("Restored: " + s_devices[idx].ip.toString(), true);
-                                   }});
-            }
+            devOptions.push_back({"Troll Mode", [idx]() { netcutTrollDevice(idx); }});
+        } else if (dev.isCut) {
+            devOptions.push_back({">> Resume <<", [idx]() {
+                                      s_devices[idx].isCut = false;
+                                      s_devices[idx].isTroll = false;
+                                      s_devices[idx].restoreUntil = millis() + 5000;
+                                      netcutRestoreDevice(idx);
+                                      displaySuccess("Restored: " + s_devices[idx].ip.toString(), true);
+                                  }});
         }
 
-        options.push_back({"Toggle VIP", [idx]() {
-                               netcutToggleVip(idx);
-                               displayInfo(s_devices[idx].isVip ? "VIP: ON" : "VIP: OFF", true);
-                           }});
+        devOptions.push_back({"Toggle VIP", [idx]() {
+                                  netcutToggleVip(idx);
+                                  displayInfo(s_devices[idx].isVip ? "VIP: ON" : "VIP: OFF", true);
+                              }});
 
-        options.push_back({"Info", [idx]() {
-                               NetCutDevice &d = s_devices[idx];
-                               drawMainBorderWithTitle("Device Info");
-                               padprintln("");
-                               padprintln("IP:  " + d.ip.toString());
-                               padprintln("MAC: " + d.macStr);
-                               padprintln("VIP: " + String(d.isVip ? "Yes" : "No"));
-                               padprintln("Cut: " + String(d.isCut ? "Yes" : "No"));
-                               padprintln("Troll: " + String(d.isTroll ? "Yes" : "No"));
-                               padprintln("");
-                               padprintln("Press any key...");
-                               while (!check(AnyKeyPress)) vTaskDelay(pdMS_TO_TICKS(100));
-                           }});
+        devOptions.push_back({"Info", [idx]() {
+                                  NetCutDevice &d = s_devices[idx];
+                                  drawMainBorderWithTitle("Device Info");
+                                  padprintln("");
+                                  padprintln("IP:  " + d.ip.toString());
+                                  padprintln("MAC: " + d.macStr);
+                                  padprintln("VIP: " + String(d.isVip ? "Yes" : "No"));
+                                  padprintln("Cut: " + String(d.isCut ? "Yes" : "No"));
+                                  padprintln("Troll: " + String(d.isTroll ? "Yes" : "No"));
+                                  printCenterFootnote("Any key to return");
+                                  while (!check(AnyKeyPress)) vTaskDelay(pdMS_TO_TICKS(50));
+                              }});
 
-        options.push_back({"<< Back", [&stayInMenu]() { stayInMenu = false; }});
+        devOptions.push_back({"<< Back", [&stayInMenu]() { stayInMenu = false; }});
 
-        loopOptions(options, MENU_TYPE_SUBMENU, title.c_str());
-        options.clear();
-
-        // If user pressed Esc/Back (not selecting an option), exit
-        if (check(EscPress)) { stayInMenu = false; }
+        if (loopOptions(devOptions, MENU_TYPE_SUBMENU, title.c_str()) < 0) { stayInMenu = false; }
     }
 }
 
@@ -822,6 +862,13 @@ void netcutMenu() {
     // Require WiFi STA connection
     if (!WiFi.isConnected()) {
         if (!wifiConnectMenu(WIFI_STA)) return;
+    }
+
+    // Heap-allocate device table only while netcutMenu() is active (frees ~4.3 KB on exit).
+    NetCutSessionGuard sessionGuard;
+    if (!sessionGuard.allocate()) {
+        displayError("Low RAM for NetCut", true);
+        return;
     }
 
     // Scan
@@ -838,41 +885,40 @@ void netcutMenu() {
 
     if (!s_gwMacValid) { displayWarning("Gateway MAC not found!\nAttack may fail.", true); }
 
-DeviceListMenu:
-    options.clear();
+    bool stayInNetcut = true;
+    while (stayInNetcut && !returnToMenu) {
+        std::vector<Option> menuOptions;
+        menuOptions.reserve(static_cast<size_t>(s_deviceCount) + 8);
 
-    // Device entries
-    for (int i = 0; i < s_deviceCount; i++) {
-        String label = s_devices[i].ip.toString();
-        if (s_devices[i].isVip) label += " *VIP";
-        else if (s_devices[i].isCut) label += " [CUT]";
-        else if (s_devices[i].isTroll) label += " [TRL]";
+        // Device entries (compact for 240px Portrait, full IP on 320px Landscape)
+        for (int i = 0; i < s_deviceCount; i++) {
+            String tag = "";
+            if (s_devices[i].isVip) tag = " *VIP";
+            else if (s_devices[i].isCut) tag = " [CUT]";
+            else if (s_devices[i].isTroll) tag = " [TRL]";
 
-        options.push_back({label.c_str(), [i]() { _deviceActionMenu(i); }});
+            String label = (tftWidth >= 280)
+                               ? (s_devices[i].ip.toString() + tag)
+                               : (String(s_devices[i].ip[2]) + "." + String(s_devices[i].ip[3]) + tag);
+            menuOptions.push_back({label, [i]() { _deviceActionMenu(i); }});
+        }
+
+        // Separator + global actions
+        menuOptions.push_back({"--- Actions ---", []() {}});
+        menuOptions.push_back({"Cut All", []() {
+                                   netcutCutAll();
+                                   _activeLoop();
+                               }});
+        menuOptions.push_back({"Troll All", []() { netcutTrollAll(); }});
+        menuOptions.push_back({"Resume All", []() {
+                                   netcutResumeAll();
+                                   displaySuccess("All devices restored", true);
+                               }});
+        menuOptions.push_back({"Troll Timing", []() { netcutTrollTimingMenu(); }});
+        menuOptions.push_back({"Re-Scan", []() { netcutScanDevices(); }});
+        returnToMenu = false;
+        menuOptions.push_back({"Main Menu", backToMenu});
+
+        if (loopOptions(menuOptions, MENU_TYPE_SUBMENU, "NetCut ARP") < 0) { stayInNetcut = false; }
     }
-
-    // Separator + global actions
-    options.push_back({"--- Actions ---", []() {}});
-
-    options.push_back({"Cut All", []() {
-                           netcutCutAll();
-                           _activeLoop();
-                       }});
-
-    options.push_back({"Troll All", []() { netcutTrollAll(); }});
-
-    options.push_back({"Resume All", []() {
-                           netcutResumeAll();
-                           displaySuccess("All devices restored", true);
-                       }});
-
-    options.push_back({"Troll Timing", []() { netcutTrollTimingMenu(); }});
-
-    options.push_back({"Re-Scan", []() { netcutScanDevices(); }});
-
-    addOptionToMainMenu();
-    loopOptions(options, MENU_TYPE_SUBMENU, "NetCut ARP");
-    options.clear();
-
-    if (!returnToMenu) goto DeviceListMenu;
 }
