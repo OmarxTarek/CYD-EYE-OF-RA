@@ -54,6 +54,8 @@ const char *cipherSuiteToString(CipherSuite suite) {
         case CipherSuite::kPlain: return "PLAIN";
         case CipherSuite::kWeakXor: return "WEAK_XOR";
         case CipherSuite::kAes256Gcm: return "AES_256_GCM";
+        case CipherSuite::kRsa1024Oaep: return "RSA_1024_OAEP";
+        case CipherSuite::kHybridRsaAes: return "HYBRID_RSA_AES";
     }
     return "UNKNOWN";
 }
@@ -104,6 +106,15 @@ size_t buildEyeRaFrame(
     uint8_t outWire[kEyeRaMaxFrameSize]
 ) {
     if (plaintext.isEmpty()) { return 0; }
+    if (suite == CipherSuite::kRsa1024Oaep || suite == CipherSuite::kHybridRsaAes) {
+        EyeRaFrame frame = {};
+        if (!encryptEyeRaMessage(
+                suite, senderId, msgSeq, plaintext.c_str(), key32, frame, simulateTamper
+            )) {
+            return 0;
+        }
+        return serializeEyeRaFrame(frame, outWire, kEyeRaMaxFrameSize);
+    }
     const size_t ptLen =
         (plaintext.length() > kEyeRaMaxCiphertext) ? kEyeRaMaxCiphertext : plaintext.length();
 
@@ -162,7 +173,9 @@ bool parseEyeRaFrame(const uint8_t *wire, size_t wireLen, EyeRaPacket &outPkt) {
     const uint8_t ver = wire[2];
     const uint8_t suiteVal = wire[3];
     const uint16_t cLen = readLe16(wire + 20);
-    if (magic != kEyeRaMagic || ver != kEyeRaVersion || suiteVal > 2) { return false; }
+    if (magic != kEyeRaMagic || ver != kEyeRaVersion || !isValidCipherSuite(suiteVal)) {
+        return false;
+    }
     if (cLen < 1 || cLen > kEyeRaMaxCiphertext) { return false; }
     if (wireLen < kEyeRaHeaderSize + cLen + kEyeRaTagSize) { return false; }
 
@@ -253,6 +266,34 @@ DecryptStatus decryptEyeRaPacket(
         return DecryptStatus::kOk;
     }
 
+    if (pkt.suite == CipherSuite::kRsa1024Oaep || pkt.suite == CipherSuite::kHybridRsaAes) {
+        EyeRaFrame frame = {};
+        frame.header.magic = pkt.magic;
+        frame.header.version = pkt.version;
+        frame.header.suite_id = static_cast<uint8_t>(pkt.suite);
+        frame.header.flags = pkt.flags;
+        frame.header.sender_id = pkt.senderId;
+        frame.header.msg_seq = pkt.msgSeq;
+        memcpy(frame.header.nonce, pkt.nonce, kEyeRaNonceLen);
+        frame.header.ciphertext_len = pkt.ciphertextLen;
+        memcpy(frame.ciphertext, pkt.ciphertext, pkt.ciphertextLen);
+        memcpy(frame.tag, pkt.tag, kEyeRaTagSize);
+
+        EyeRaCaptureRecord rec = {};
+        const uint8_t dummyMac[6] = {};
+        const FrameDecryptStatus st = decryptEyeRaFrame(
+            frame, pskEnabled, key32, dummyMac, 0, 0, kEyeRaDefaultChannel, rec
+        );
+        if (st == FrameDecryptStatus::LOCKED_NO_KEY) { return DecryptStatus::kLockedNoKey; }
+        if (st == FrameDecryptStatus::TAG_INVALID) { return DecryptStatus::kTagInvalid; }
+        if (isAuthenticatedDecryptOk(st)) {
+            outPlaintext = String(rec.decrypted_text);
+            outTagValid = true;
+            return DecryptStatus::kOk;
+        }
+        return DecryptStatus::kMalformed;
+    }
+
     return DecryptStatus::kMalformed;
 }
 
@@ -272,11 +313,13 @@ void runCryptoLinkMenu() {
              []() {
                  const CryptoSelfTestReport rep = runEyeRaCryptoSelfTest();
                  Serial.printf(
-                     "[EyeOfRa][SelfTest] PSK=%d PLAIN=%d XOR=%d GCM=%d LOCKED=%d TAMPER=%d SNIFF=%d FreeHeap=%lu\n",
+                     "[EyeOfRa][SelfTest] PSK=%d PLAIN=%d XOR=%d GCM=%d RSA=%d HYB=%d LOCKED=%d TAMPER=%d SNIFF=%d FreeHeap=%lu\n",
                      rep.psk_ok,
                      rep.plain_ok,
                      rep.weak_xor_ok,
                      rep.aes_gcm_ok,
+                     rep.rsa_oaep_ok,
+                     rep.hybrid_rsa_aes_ok,
                      rep.locked_no_key_ok,
                      rep.tamper_reject_ok,
                      rep.sniffer_filter_ok,
@@ -288,6 +331,9 @@ void runCryptoLinkMenu() {
                          {"PSK :", rep.psk_ok ? "SHA-256 OK (256-bit)" : "FAIL"},
                          {"CLR :", (rep.plain_ok && rep.weak_xor_ok) ? "PLAIN + WEAK_XOR OK" : "FAIL"},
                          {"GCM :", rep.aes_gcm_ok ? "AES-256-GCM AEAD OK" : "FAIL"},
+                         {"RSA :",
+                          (rep.rsa_oaep_ok && rep.hybrid_rsa_aes_ok) ? "RSA-1024 + HYBRID OK"
+                                                                     : "FAIL"},
                          {"LOCK:", rep.locked_no_key_ok ? "Key-OFF Lockout OK" : "FAIL"},
                          {"TAMP:", rep.tamper_reject_ok ? "1-Bit Tamper Rejected" : "FAIL"},
                          {"802 :", rep.sniffer_filter_ok ? "0x5241 Filter OK" : "FAIL"},

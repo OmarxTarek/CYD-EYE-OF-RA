@@ -104,7 +104,7 @@ void promiscuousRxCallback(void *buf, wifi_promiscuous_pkt_type_t type) {
             const uint16_t ctLen =
                 static_cast<uint16_t>(p[off + 20]) | (static_cast<uint16_t>(p[off + 21]) << 8);
             const int frameLen = static_cast<int>(kEyeRaOverheadLen) + static_cast<int>(ctLen);
-            if (suiteId <= 2 && ctLen >= 1 && ctLen <= kEyeRaMaxCiphertextLen &&
+            if (isValidCipherSuite(suiteId) && ctLen >= 1 && ctLen <= kEyeRaMaxCiphertextLen &&
                 (off + frameLen) <= mpduLen) {
                 // Static single-writer scratch buffer keeps Wi-Fi driver task stack usage near zero
                 static EyeRaQueuedPacket s_pkt;
@@ -272,8 +272,8 @@ struct SnifferSession {
 };
 
 uint16_t statusBadgeColor(FrameDecryptStatus st) {
+    if (isAuthenticatedDecryptOk(st)) { return kColGreenOk; }
     switch (st) {
-        case FrameDecryptStatus::OK_AUTHENTICATED: return kColGreenOk;
         case FrameDecryptStatus::OK_PLAIN:
         case FrameDecryptStatus::OK_WEAK_XOR: return kColorYellow;
         case FrameDecryptStatus::LOCKED_NO_KEY: return kColAmberLock;
@@ -287,6 +287,8 @@ const char *shortSuiteStr(CipherSuite s) {
     switch (s) {
         case CipherSuite::PLAIN: return "PLAIN";
         case CipherSuite::WEAK_XOR: return "WEAK-XOR";
+        case CipherSuite::RSA_1024_OAEP: return "RSA-1024";
+        case CipherSuite::HYBRID_RSA_AES: return "RSA+AES";
         case CipherSuite::AES_256_GCM:
         default: return "AES-GCM";
     }
@@ -483,7 +485,7 @@ void renderSnifferBox(const SnifferSession &s) {
         msgCol = kColRedAlert;
     } else {
         msgLine = "MSG: \"" + String(rx.decrypted_text) + "\"";
-        msgCol = (rx.status == FrameDecryptStatus::OK_AUTHENTICATED) ? kColGreenOk : kColorYellowSoft;
+        msgCol = isAuthenticatedDecryptOk(rx.status) ? kColGreenOk : kColorYellowSoft;
     }
     tft.setTextColor(msgCol, bg);
     tft.drawString(clipStr(msgLine, maxC), innerX + 5, divY + 40, 1);
@@ -560,8 +562,9 @@ void runCyd3SnifferView(uint8_t &activeChannel) {
         return;
     }
 
-    // Prepare microSD directories BEFORE Wi-Fi promiscuous bring-up (avoids deep-stack SPI mount mid-capture).
+    // Prepare microSD mount + directories BEFORE Wi-Fi promiscuous bring-up (avoids deep-stack SPI mount mid-capture).
     // Gracefully stays in safe No-SD fallback when no card is inserted (T-06).
+    if (!sdcardMounted) { setupSdCard(); }
     if (sdcardMounted) { (void)ensureCaptureDirs(); }
 
     if (!startPromiscuousRadio(activeChannel)) {

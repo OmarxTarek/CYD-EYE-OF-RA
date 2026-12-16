@@ -285,6 +285,9 @@ void runWifiSurveyLab() {
         int32_t rssi;
         int32_t ch;
         const char *sec;
+        const char *grade;
+        const char *pmfNote;
+        uint16_t gradeColor;
     };
 
     auto secLabel = [](wifi_auth_mode_t m) -> const char * {
@@ -301,20 +304,59 @@ void runWifiSurveyLab() {
         }
     };
 
+    auto gradeAuth = [](wifi_auth_mode_t m, const char *&outGrade, const char *&outNote, uint16_t &outCol) {
+        switch (m) {
+            case WIFI_AUTH_WPA3_PSK:
+            case WIFI_AUTH_WPA2_WPA3_PSK:
+                outGrade = "A+";
+                outNote = "WPA3 + PMF (802.11w Safe)";
+                outCol = 0x07E0; // Green
+                break;
+            case WIFI_AUTH_WPA2_PSK:
+            case WIFI_AUTH_WPA2_ENTERPRISE:
+                outGrade = "B";
+                outNote = "WPA2 AES (Check PMF)";
+                outCol = 0xFFE0; // Yellow
+                break;
+            case WIFI_AUTH_WPA_PSK:
+            case WIFI_AUTH_WPA_WPA2_PSK:
+                outGrade = "C";
+                outNote = "Legacy WPA Fallback Risk";
+                outCol = 0xFD20; // Amber
+                break;
+            case WIFI_AUTH_OPEN:
+            case WIFI_AUTH_WEP:
+            default:
+                outGrade = "F";
+                outNote = "UNENCRYPTED / WEAK RISK";
+                outCol = 0xF800; // Red
+                break;
+        }
+    };
+
     std::vector<SurveyAp> aps;
     const int cap = (found > 24) ? 24 : found;
     aps.reserve(cap);
+    int countA = 0, countB = 0, countRisk = 0;
     for (int i = 0; i < cap; ++i) {
         String s = WiFi.SSID(i);
         if (s.isEmpty()) { s = "<Hidden>"; }
-        aps.push_back({s, WiFi.BSSIDstr(i), WiFi.RSSI(i), WiFi.channel(i), secLabel(WiFi.encryptionType(i))});
+        const wifi_auth_mode_t auth = WiFi.encryptionType(i);
+        const char *gr = "B";
+        const char *note = "";
+        uint16_t col = 0xFFE0;
+        gradeAuth(auth, gr, note, col);
+        if (gr[0] == 'A') ++countA;
+        else if (gr[0] == 'B') ++countB;
+        else ++countRisk;
+        aps.push_back({s, WiFi.BSSIDstr(i), WiFi.RSSI(i), WiFi.channel(i), secLabel(auth), gr, note, col});
     }
     WiFi.scanDelete();
 
     if (aps.empty()) {
         if (!wifiConnected) { wifiDisconnect(); }
         showTelemetryScreen(
-            "EYE OF RA // WIFI SURVEY",
+            "EYE OF RA // AP RISK AUDIT",
             {{"APS :", "0 networks detected (0 TX)"}},
             "NO APs DETECTED",
             "Tap screen or OK to return"
@@ -326,19 +368,40 @@ void runWifiSurveyLab() {
 
     while (true) {
         std::vector<Option> menuOpts;
-        menuOpts.reserve(aps.size() + 2);
+        menuOpts.reserve(aps.size() + 3);
+        String postureRow =
+            "Posture A+:" + String(countA) + " B:" + String(countB) + " C/F:" + String(countRisk);
         menuOpts.push_back(
-            {"Export Survey to SD (" + String(aps.size()) + ")",
-             [&aps]() {
+            {postureRow.c_str(),
+             [countA, countB, countRisk, &aps]() {
+                 showTelemetryScreen(
+                     "EYE OF RA // POSTURE SCORE",
+                     {
+                         {"SCAN:", String(aps.size()) + " APs (0 TX passive)"},
+                         {"A+  :", String(countA) + " WPA3+PMF (Deauth-Safe)"},
+                         {"B   :", String(countB) + " WPA2-AES Standard"},
+                         {"C/F :", String(countRisk) + " Legacy / OPEN Risk"},
+                     },
+                     countRisk > 0 ? "OPEN/LEGACY RISKS FOUND" : "STRONG WI-FI POSTURE",
+                     "Tap screen or OK to return"
+                 );
+             }}
+        );
+        menuOpts.push_back(
+            {"Export Audit to SD (" + String(aps.size()) + ")",
+             [&aps, countA, countB, countRisk]() {
                  if (!ensureCaptureDirs()) {
                      displayWarning("No SD card mounted", true);
                      return;
                  }
-                 const String path = String(kReportsDir) + "/wifi_survey_" + String(millis()) + ".json";
+                 const String path = String(kReportsDir) + "/wifi_audit_" + String(millis()) + ".json";
                  JsonDocument doc;
                  doc["project"] = kProjectName;
-                 doc["module"] = "wifi_survey_passive";
+                 doc["module"] = "wifi_posture_audit";
                  doc["ap_count"] = aps.size();
+                 doc["grade_a_plus"] = countA;
+                 doc["grade_b"] = countB;
+                 doc["grade_risk_cf"] = countRisk;
                  JsonArray arr = doc["aps"].to<JsonArray>();
                  for (const auto &ap : aps) {
                      JsonObject o = arr.add<JsonObject>();
@@ -347,6 +410,8 @@ void runWifiSurveyLab() {
                      o["ch"] = ap.ch;
                      o["rssi"] = ap.rssi;
                      o["security"] = ap.sec;
+                     o["grade"] = ap.grade;
+                     o["pmf_note"] = ap.pmfNote;
                  }
                  File f = SD.open(path, FILE_WRITE);
                  if (!f) {
@@ -362,28 +427,35 @@ void runWifiSurveyLab() {
 
         for (size_t i = 0; i < aps.size(); ++i) {
             const SurveyAp &ap = aps[i];
-            String row = ap.ssid.substring(0, 11) + " " + String(ap.rssi) + " c" + String(ap.ch);
+            String row = "[" + String(ap.grade) + "] " + ap.ssid.substring(0, 9) + " " + String(ap.rssi);
             menuOpts.push_back(
                 {row.c_str(),
                  [ap]() {
                      showTelemetryScreen(
-                         "EYE OF RA // AP DETAIL",
+                         "EYE OF RA // AP AUDIT",
                          {
                              {"SSID:", ap.ssid},
                              {"MAC :", ap.bssid},
-                             {"CH  :", "Channel " + String(ap.ch)},
-                             {"RSSI:", String(ap.rssi) + " dBm"},
-                             {"SEC :", String(ap.sec)},
+                             {"CH  :", "Ch " + String(ap.ch) + " | " + String(ap.rssi) + " dBm"},
+                             {"SEC :", String(ap.sec) + " (Grade " + String(ap.grade) + ")"},
+                             {"PMF :", String(ap.pmfNote)},
                          },
-                         "PASSIVE BEACON RECORD",
+                         String("SECURITY GRADE: ") + ap.grade,
                          "Tap screen or OK to return"
                      );
-                 }}
+                 },
+                 false,
+                 nullptr,
+                 nullptr,
+                 false,
+                 true,
+                 true,
+                 ap.gradeColor}
             );
         }
         menuOpts.push_back({"Back", []() {}});
 
-        const int sel = loopOptions(menuOpts, MENU_TYPE_SUBMENU, "Wi-Fi Survey (0 TX)", 0, false);
+        const int sel = loopOptions(menuOpts, MENU_TYPE_SUBMENU, "AP Risk Audit (0 TX)", 0, false);
         if (sel < 0 || sel == (int)menuOpts.size() - 1) { break; }
     }
     if (!wifiConnected) { wifiDisconnect(); }

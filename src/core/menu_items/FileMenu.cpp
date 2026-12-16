@@ -10,32 +10,34 @@
 #include "modules/eye_of_ra/ui/lab_notice.h"
 
 void FileMenu::optionsMenu() {
-    options.clear();
-    options.push_back({"SD Storage Check", eye_of_ra::runSdStorageCheck});
-    options.push_back({"SD Export Manager", eye_of_ra::showSdStorageStatus});
-    if (setupSdCard()) options.push_back({"SD Card", [=]() { loopSD(SD); }});
-    options.push_back({"LittleFS", [=]() { loopSD(LittleFS); }});
-    options.push_back({"WebUI", loopOptionsWebUi});
+    returnToMenu = false;
+    std::vector<Option> menuOptions;
+    menuOptions.reserve(10);
+    menuOptions.push_back({"SD Storage Check", eye_of_ra::runSdStorageCheck});
+    menuOptions.push_back({"SD Export Manager", eye_of_ra::showSdStorageStatus});
+    if (setupSdCard()) menuOptions.push_back({"SD Card", []() { loopSD(SD); }});
+    menuOptions.push_back({"LittleFS", []() { loopSD(LittleFS); }});
+    menuOptions.push_back({"WebUI", loopOptionsWebUi});
 
 #if !defined(LITE_VERSION)
-    options.push_back({"Connect", [=]() {
+    menuOptions.push_back({"Connect", [this]() {
         std::vector<Option> connectOpts = {
-            {"Send File", [=]() { FileSharing().sendFile(); }        },
-            {"Recv File", [=]() { FileSharing().receiveFile(); }     },
-            {"Send Cmds", [=]() { EspSerialCmd().sendCommands(); }   },
-            {"Recv Cmds", [=]() { EspSerialCmd().receiveCommands(); }},
-            {"Back",      [=]() { optionsMenu(); }                   }
+            {"Send File", []() { FileSharing().sendFile(); }        },
+            {"Recv File", []() { FileSharing().receiveFile(); }     },
+            {"Send Cmds", []() { EspSerialCmd().sendCommands(); }   },
+            {"Recv Cmds", []() { EspSerialCmd().receiveCommands(); }},
+            {"Back",      []() {}                                   }
         };
         loopOptions(connectOpts, MENU_TYPE_SUBMENU, "Connect");
     }});
 #endif
 
 #if defined(SOC_USB_OTG_SUPPORTED)
-    options.push_back({"Mass Storage", [=]() { MassStorage(); }});
+    menuOptions.push_back({"Mass Storage", []() { MassStorage(); }});
 #endif
-    addOptionToMainMenu();
+    menuOptions.push_back({"Main Menu", []() { returnToMenu = true; }});
 
-    loopOptions(options, MENU_TYPE_SUBMENU, "Files");
+    loopOptions(menuOptions, MENU_TYPE_SUBMENU, "Files");
 }
 void FileMenu::drawIcon(float scale) {
     clearIconArea();

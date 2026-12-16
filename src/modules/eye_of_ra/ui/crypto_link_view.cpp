@@ -70,14 +70,16 @@ const char *shortSuiteLabel(CipherSuite s) {
     switch (s) {
         case CipherSuite::PLAIN: return "PLAIN";
         case CipherSuite::WEAK_XOR: return "WEAK-XOR";
+        case CipherSuite::RSA_1024_OAEP: return "RSA-1024";
+        case CipherSuite::HYBRID_RSA_AES: return "RSA+AES";
         case CipherSuite::AES_256_GCM:
         default: return "AES-GCM";
     }
 }
 
 uint16_t badgeColorForStatus(FrameDecryptStatus st) {
+    if (isAuthenticatedDecryptOk(st)) { return kColorGreenOk; }
     switch (st) {
-        case FrameDecryptStatus::OK_AUTHENTICATED: return kColorGreenOk;
         case FrameDecryptStatus::OK_PLAIN:
         case FrameDecryptStatus::OK_WEAK_XOR: return kColorYellow;
         case FrameDecryptStatus::LOCKED_NO_KEY: return kColorAmberLock;
@@ -215,7 +217,7 @@ void renderHeaderAndControls(
         shortSuiteLabel(trx.suite()),
         st.focusedCtrl == CTRL_SUITE,
         false,
-        trx.suite() == CipherSuite::AES_256_GCM ? kColorGreenOk : kColorAmberLock
+        isStrongCryptoSuite(trx.suite()) ? kColorGreenOk : kColorAmberLock
     );
     drawPillButton(
         rects[CTRL_KEY],
@@ -322,14 +324,14 @@ void renderTelemetryBox(const ViewState &st, int boxY, int boxH) {
         txtLine = "MSG: <ENCRYPTED - TOGGLE KEY:ON>";
         txtColor = kColorAmberLock;
     } else if (rx.status == FrameDecryptStatus::TAG_INVALID) {
-        txtLine = "MSG: <DROPPED - GCM AUTH TAG FAILED>";
+        txtLine = "MSG: <DROPPED - AUTH/RSA TAG FAILED>";
         txtColor = kColorRedAlert;
     } else if (rx.status == FrameDecryptStatus::MALFORMED) {
         txtLine = "MSG: <MALFORMED FRAME>";
         txtColor = kColorRedAlert;
     } else {
         txtLine = "MSG: \"" + String(rx.decrypted_text) + "\"";
-        txtColor = (rx.status == FrameDecryptStatus::OK_AUTHENTICATED) ? kColorGreenOk : softCol;
+        txtColor = isAuthenticatedDecryptOk(rx.status) ? kColorGreenOk : softCol;
     }
     tft.setTextColor(txtColor, bg);
     tft.drawString(truncateText(txtLine, maxLineChars), innerX + 5, divY + 30, 1);

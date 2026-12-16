@@ -38,6 +38,9 @@ CipherSuite nextCipherSuite(CipherSuite current) {
     switch (current) {
         case CipherSuite::PLAIN: return CipherSuite::WEAK_XOR;
         case CipherSuite::WEAK_XOR: return CipherSuite::AES_256_GCM;
+        case CipherSuite::AES_256_GCM: return CipherSuite::RSA_1024_OAEP;
+        case CipherSuite::RSA_1024_OAEP: return CipherSuite::HYBRID_RSA_AES;
+        case CipherSuite::HYBRID_RSA_AES:
         default: return CipherSuite::PLAIN;
     }
 }

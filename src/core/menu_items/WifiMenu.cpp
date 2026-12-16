@@ -19,6 +19,7 @@
 #include "modules/wifi/sniffer.h"
 #include "modules/wifi/wifi_atks.h"
 #include "modules/eye_of_ra/crypto_attack/crypto_link.h"
+#include "modules/eye_of_ra/defense/ra_defense.h"
 #include "modules/eye_of_ra/ui/lab_notice.h"
 
 #ifndef LITE_VERSION
@@ -53,7 +54,9 @@ void WifiMenu::optionsMenu() {
     std::vector<Option> menuOptions;
     menuOptions.reserve(16);
     menuOptions.push_back({"3-CYD Crypto Link", eye_of_ra::runCryptoLinkMenu});
-    menuOptions.push_back({"Wi-Fi Survey (Lab)", eye_of_ra::runWifiSurveyLab});
+    menuOptions.push_back({"Wi-Fi Risk Audit", eye_of_ra::runWifiSurveyLab});
+    menuOptions.push_back({"Ra Watchdog", eye_of_ra::runRaWatchdog});
+    menuOptions.push_back({"Ra Shield IDS", eye_of_ra::runRaShieldIds});
 #if !defined(EYE_OF_RA_LEAN_MENU)
     menuOptions.push_back({"Passive AP Survey", passiveAPSurvey});
 #endif

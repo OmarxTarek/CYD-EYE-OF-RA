@@ -14,16 +14,17 @@
 void EyeOfRaMenu::optionsMenu() {
     returnToMenu = false;
     while (!returnToMenu) {
-        options.clear();
-        options.push_back({"Edit UI & Display", [this]() { editUiDisplayMenu(); }});
-        options.push_back({"Device Config", []() { ConfigMenu().optionsMenu(); }});
-        options.push_back({"QRCodes", qrcode_menu});
-        options.push_back({"Lab Notice", []() { eye_of_ra::showAuthorizedLabNotice(); }});
-        options.push_back({"About Eye of Ra", eye_of_ra::showEyeOfRaAbout});
-        addOptionToMainMenu();
+        std::vector<Option> menuOptions = {
+            {"Edit UI & Display", [this]() { editUiDisplayMenu(); }           },
+            {"Device Config",     []() { ConfigMenu().optionsMenu(); }        },
+            {"QRCodes",           qrcode_menu                                 },
+            {"Lab Notice",        []() { eye_of_ra::showAuthorizedLabNotice(); }},
+            {"About Eye of Ra",   eye_of_ra::showEyeOfRaAbout                 },
+            {"Main Menu",         []() { returnToMenu = true; }               },
+        };
 
-        const int selected = loopOptions(options, MENU_TYPE_SUBMENU, eye_of_ra::kProjectName, 0, false);
-        if (selected < 0 || selected == (int)options.size() - 1) { break; }
+        const int selected = loopOptions(menuOptions, MENU_TYPE_SUBMENU, eye_of_ra::kProjectName, 0, false);
+        if (selected < 0 || selected == (int)menuOptions.size() - 1) { break; }
     }
 }
 

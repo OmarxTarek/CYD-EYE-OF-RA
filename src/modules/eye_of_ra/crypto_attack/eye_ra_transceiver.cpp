@@ -178,7 +178,9 @@ void EyeRaTransceiver::stop() {
 
 void EyeRaTransceiver::cycleSuite() {
     switch (_suite) {
-        case CipherSuite::AES_256_GCM: _suite = CipherSuite::PLAIN; break;
+        case CipherSuite::AES_256_GCM: _suite = CipherSuite::RSA_1024_OAEP; break;
+        case CipherSuite::RSA_1024_OAEP: _suite = CipherSuite::HYBRID_RSA_AES; break;
+        case CipherSuite::HYBRID_RSA_AES: _suite = CipherSuite::PLAIN; break;
         case CipherSuite::PLAIN: _suite = CipherSuite::WEAK_XOR; break;
         case CipherSuite::WEAK_XOR:
         default: _suite = CipherSuite::AES_256_GCM; break;

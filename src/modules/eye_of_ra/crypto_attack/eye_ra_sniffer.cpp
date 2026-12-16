@@ -227,7 +227,7 @@ void IRAM_ATTR promiscuousRxCb(void *buf, wifi_promiscuous_pkt_type_t type) {
     const uint16_t magic =
         static_cast<uint16_t>(espNowBody[0]) | (static_cast<uint16_t>(espNowBody[1]) << 8);
     if (magic != EYE_RA_MAGIC || espNowBody[2] != EYE_RA_VERSION ||
-        espNowBody[3] > static_cast<uint8_t>(CipherSuite::AES_256_GCM)) {
+        !isValidCipherSuite(espNowBody[3])) {
         s_nonLabIgnored = s_nonLabIgnored + 1;
         return;
     }
