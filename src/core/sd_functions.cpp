@@ -2,17 +2,21 @@
 #include "bus_HAL.h"
 #include "display.h" // using displayRedStripe as error msg
 #include "modules/badusb_ble/ducky_typer.h"
+#if !defined(EYE_OF_RA_LEAN_MENU)
 #include "modules/bjs_interpreter/interpreter.h"
 #include "modules/gps/wdgwars.h"
 #include "modules/gps/wigle.h"
 #include "modules/ir/TV-B-Gone.h"
 #include "modules/ir/custom_ir.h"
+#endif
 #include "modules/others/audio.h"
 #if defined(HAS_SPEAKER)
 #include "modules/others/audio_player.h"
 #endif
 #include "modules/others/qrcode_menu.h"
+#if !defined(EYE_OF_RA_LEAN_MENU)
 #include "modules/rf/rf_send.h"
+#endif
 #include "mykeyboard.h" // using keyboard when calling rename
 #include "passwords.h"
 #include "scrollableTextArea.h"
@@ -746,6 +750,7 @@ String loopSD(FS &fs, bool filePicker, const String &allowed_ext, String rootPat
                                                      while (!check(AnyKeyPress))
                                                          vTaskDelay(10 / portTICK_PERIOD_MS);
                                                  }});
+#if !defined(EYE_OF_RA_LEAN_MENU)
             if (filepath.endsWith(".ir")) {
                 options.insert(options.begin(), {"IR Choose cmd", [&]() {
                                                      delay(200);
@@ -785,7 +790,8 @@ String loopSD(FS &fs, bool filePicker, const String &allowed_ext, String rootPat
                                                      wdg.upload_all(&fs, Folder);
                                                  }});
             }
-#if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER)
+#endif
+#if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER) && !defined(EYE_OF_RA_LEAN_MENU)
             if (filepath.endsWith(".bjs") || filepath.endsWith(".js")) {
                 options.insert(options.begin(), {"JS Script Run", [&]() {
                                                      delay(200);

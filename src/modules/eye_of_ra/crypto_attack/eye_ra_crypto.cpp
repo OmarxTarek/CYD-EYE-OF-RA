@@ -385,18 +385,6 @@ bool encryptEyeRaMessage(
     );
 }
 
-bool buildEncryptedFrame(
-    CipherSuite suite,
-    uint8_t senderId,
-    uint16_t seq,
-    const char *plaintext,
-    bool tamperBit,
-    const uint8_t psk[EYE_RA_PSK_LEN],
-    EyeRaFrame &outFrame
-) {
-    return encryptEyeRaMessage(suite, senderId, seq, plaintext, psk, outFrame, tamperBit);
-}
-
 void flipCiphertextTamperBit(EyeRaFrame &frame) {
     if (frame.header.ciphertext_len > 0) {
         frame.ciphertext[0] ^= 0x01u;
@@ -690,57 +678,6 @@ FrameDecryptStatus decodeEyeRaWirePacket(
     return decryptEyeRaFrame(
         parsed, keyEnabled, psk, senderMac, timestampMs, rssi, channel, outRecord
     );
-}
-
-bool decodeFrame(
-    const EyeRaFrame &frame,
-    const uint8_t senderMac[6],
-    int8_t rssi,
-    uint32_t timestampMs,
-    bool pskEnabled,
-    const uint8_t psk[EYE_RA_PSK_LEN],
-    EyeRaDecodedRecord &outRecord
-) {
-    EyeRaCaptureRecord cap = {};
-    const FrameDecryptStatus st = decryptEyeRaFrame(
-        frame, pskEnabled, psk, senderMac, timestampMs, rssi, EYE_RA_DEFAULT_CHANNEL, cap
-    );
-    if (st == FrameDecryptStatus::MALFORMED) { return false; }
-
-    memset(&outRecord, 0, sizeof(outRecord));
-    outRecord.timestamp_ms = cap.timestamp_ms;
-    memcpy(outRecord.sender_mac, cap.sender_mac, 6);
-    memcpy(outRecord.sender_mac_str, cap.sender_mac_str, sizeof(outRecord.sender_mac_str));
-    outRecord.sender_id = cap.sender_id;
-    outRecord.seq = cap.msg_seq;
-    outRecord.suite = cap.suite;
-    outRecord.flags = cap.flags;
-    outRecord.rssi = cap.rssi;
-    outRecord.ciphertext_len = cap.ciphertext_len;
-    outRecord.tag_valid = cap.tag_valid;
-    strncpy(outRecord.status_banner, decryptStatusToLabel(st), sizeof(outRecord.status_banner) - 1);
-    memcpy(outRecord.cipher_hex, cap.cipher_hex, sizeof(outRecord.cipher_hex));
-    memcpy(outRecord.decrypted_text, cap.decrypted_text, sizeof(outRecord.decrypted_text));
-
-    switch (st) {
-        case FrameDecryptStatus::OK_AUTHENTICATED:
-        case FrameDecryptStatus::OK_RSA_OAEP:
-        case FrameDecryptStatus::OK_HYBRID_RSA_AES:
-            outRecord.tag_state = TagVerifyState::VALID;
-            break;
-        case FrameDecryptStatus::LOCKED_NO_KEY:
-            outRecord.tag_state = TagVerifyState::LOCKED_NO_KEY;
-            break;
-        case FrameDecryptStatus::TAG_INVALID:
-            outRecord.tag_state = TagVerifyState::INVALID_TAMPERED;
-            break;
-        case FrameDecryptStatus::OK_PLAIN:
-        case FrameDecryptStatus::OK_WEAK_XOR:
-        default:
-            outRecord.tag_state = TagVerifyState::NOT_APPLICABLE;
-            break;
-    }
-    return true;
 }
 
 CryptoSelfTestReport runEyeRaCryptoSelfTest() {

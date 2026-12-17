@@ -3,7 +3,9 @@
 #include "core/display.h"
 #include "core/utils.h"
 #include "modules/badusb_ble/ducky_typer.h"
+#if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER) && !defined(EYE_OF_RA_LEAN_MENU)
 #include "modules/bjs_interpreter/interpreter.h"
+#endif
 #include "modules/others/clicker.h"
 #include "modules/others/ibutton.h"
 #include "modules/others/mic.h"

@@ -6,6 +6,8 @@
 .codex_tmp
 .claude
 Bruce3_*.bin
+Bruce-*.bin
+EyeOfRa-*.bin
 bruce.conf
 _*.sh
 tmp

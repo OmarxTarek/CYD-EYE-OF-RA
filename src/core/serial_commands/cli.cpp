@@ -3,12 +3,16 @@
 #include "core/sd_functions.h"
 #include "crypto_commands.h"
 #include "gpio_commands.h"
+#if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER) && !defined(EYE_OF_RA_LEAN_MENU)
 #include "interpreter_commands.h"
+#endif
+#if !defined(EYE_OF_RA_LEAN_MENU)
 #include "ir_commands.h"
+#endif
 #include "led_commands.h"
 #include "power_commands.h"
-#include "rf_commands.h"
 #if !defined(EYE_OF_RA_LEAN_MENU)
+#include "rf_commands.h"
 #include "rfid_commands.h"
 #endif
 #include "screen_commands.h"
@@ -42,10 +46,12 @@ void SerialCli::setup() {
 
     createCryptoCommands(&_cli);
     createGpioCommands(&_cli);
-    createIrCommands(&_cli);
-    createPowerCommands(&_cli);
-    createRfCommands(&_cli);
 #if !defined(EYE_OF_RA_LEAN_MENU)
+    createIrCommands(&_cli);
+#endif
+    createPowerCommands(&_cli);
+#if !defined(EYE_OF_RA_LEAN_MENU)
+    createRfCommands(&_cli);
     createRfidCommands(&_cli);
 #endif
     createSettingsCommands(&_cli);
@@ -60,7 +66,7 @@ void SerialCli::setup() {
 #ifdef USB_as_HID
     createBadUsbCommands(&_cli);
 #endif
-#ifndef LITE_VERSION
+#if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER) && !defined(EYE_OF_RA_LEAN_MENU)
     createInterpreterCommands(&_cli);
 #endif
 #ifndef USE_DUMMY_TFT

@@ -1,5 +1,5 @@
 bool isConnectedWireguard = false;
-#ifndef LITE_VERSION
+#if !defined(LITE_VERSION) && !defined(EYE_OF_RA_LEAN_MENU)
 #include "wg.h"
 #include "core/display.h"
 #include "core/mykeyboard.h"

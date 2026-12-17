@@ -10,8 +10,8 @@
 [![Target](https://img.shields.io/badge/Target-CYD--2432S028%20(ESP32)-FBFF00?style=for-the-badge&logo=espressif&logoColor=black)](./boards/CYD-2432S028/CYD-2432S028.ini)
 [![PlatformIO](https://img.shields.io/badge/Build-PlatformIO%20%7C%20Arduino--ESP32-111111?style=for-the-badge&logo=platformio&logoColor=FBFF00)](./platformio.ini)
 [![Crypto](https://img.shields.io/badge/Crypto-RSA--1024%20%2B%20AES--256--GCM-00C853?style=for-the-badge)](#3-cyd-encrypted-link--passive-sniffer-lab)
-[![Flash](https://img.shields.io/badge/Flash-72.2%25%20of%204MB-222222?style=for-the-badge)](#hardware--resource-footprint)
-[![RAM](https://img.shields.io/badge/DRAM-29.1%25%20Used-222222?style=for-the-badge)](#hardware--resource-footprint)
+[![Flash](https://img.shields.io/badge/Flash-62.3%25%20of%204MB-222222?style=for-the-badge)](#hardware--resource-footprint)
+[![RAM](https://img.shields.io/badge/DRAM-24.6%25%20Used-222222?style=for-the-badge)](#hardware--resource-footprint)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL--3.0-blue?style=for-the-badge)](./LICENSE)
 
 [Why Eye of Ra?](#why-eye-of-ra--point-of-effectiveness) &bull;
@@ -127,7 +127,7 @@ flowchart LR
 | **Display** | 2.8" ILI9341 TFT (`320×240` Landscape / `240×320` Portrait) on HSPI (`MOSI 13`, `MISO 12`, `SCLK 14`, `CS 15`, `DC 2`, `BL 21`) |
 | **Touchscreen** | XPT2046 Resistive (`CS 33`, `IRQ 36`) with NVS calibration & edge-triggered anti-bounce state machine |
 | **Storage** | microSD slot on VSPI (`CS 5`, `SCK 18`, `MISO 19`, `MOSI 23`) + internal LittleFS (`/bruce.conf`) |
-| **Firmware Footprint** | **Flash:** `72.2%` (`3,030,063 / 4,194,304 B`) &nbsp;\|&nbsp; **DRAM:** `29.1%` (`95,432 / 327,680 B`) &nbsp;\|&nbsp; **IRAM:** `81.4%` |
+| **Firmware Footprint** | **Flash:** `62.3%` (`2,613,582 / 4,194,304 B`) &nbsp;\|&nbsp; **DRAM:** `24.6%` (`80,648 / 327,680 B`) &nbsp;\|&nbsp; **IRAM:** `78.7%` |
 
 > [!CAUTION]
 > **Hardware Safety:** Always slide the external battery switch **OFF** before plugging Micro-USB into your `CYD-2432S028` for flashing or serial monitoring.
@@ -158,12 +158,12 @@ pio run -e CYD-2432S028 -t upload
 pio device monitor -e CYD-2432S028
 ```
 
-### 2. Fast-Flash Prebuilt Merged Binary (`0x0`)
+### 2. Fast-Flash Merged Binary (`0x0`)
 
-A ready-to-flash merged image (`bootloader + partitions + firmware`) is generated as [`Bruce-CYD-2432S028.bin`](./Bruce-CYD-2432S028.bin):
+Building locally (or downloading the `EyeOfRa-CYD-2432S028` artifact from GitHub Actions / Releases) produces a ready-to-flash merged image (`bootloader + partitions + firmware`) named `EyeOfRa-CYD-2432S028.bin`:
 
 ```bash
-esptool --chip esp32 --baud 460800 write-flash 0x0 Bruce-CYD-2432S028.bin
+esptool --chip esp32 --baud 460800 write-flash 0x0 EyeOfRa-CYD-2432S028.bin
 ```
 
 ---

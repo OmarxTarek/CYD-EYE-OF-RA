@@ -17,6 +17,8 @@
 #include <WiFi.h>
 #include <algorithm>
 #include <esp_wifi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/portmacro.h>
 #include <globals.h>
 #include <memory>
 #include <nvs_flash.h>
@@ -86,6 +88,37 @@ String fmtMac6(const uint8_t m[6]) {
     return String(buf);
 }
 
+String escapeCsvField(const char *value) {
+    if (!value) { return ""; }
+    String raw(value);
+    bool needsQuotes = false;
+    for (size_t i = 0; i < raw.length(); ++i) {
+        const char ch = raw.charAt(i);
+        if (ch == ',' || ch == '"' || ch == '\n' || ch == '\r') {
+            needsQuotes = true;
+            break;
+        }
+    }
+    if (!needsQuotes) { return raw; }
+
+    String out = "\"";
+    out.reserve(raw.length() + 4);
+    for (size_t i = 0; i < raw.length(); ++i) {
+        const char ch = raw.charAt(i);
+        if (ch == '"') {
+            out += "\"\"";
+        } else if (ch == '\r' || ch == '\n') {
+            out += ' ';
+        } else {
+            out += ch;
+        }
+    }
+    out += '"';
+    return out;
+}
+
+portMUX_TYPE gDefenseMux = portMUX_INITIALIZER_UNLOCKED;
+
 bool preparePassiveWifiForDefense() {
     cleanlyStopWebUiForWiFiFeature();
     if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
@@ -154,9 +187,44 @@ struct WatchdogState {
 
 WatchdogState *gWatchdog = nullptr;
 
+struct WatchdogSnapshot {
+    char trustedSsid[33] = {0};
+    uint8_t trustedBssid[6] = {0};
+    uint8_t trustedCh = 6;
+    bool trustedEncrypted = true;
+    bool alertActive = false;
+    bool alertDowngrade = false;
+    bool alertClone = false;
+    int8_t rogueRssi = -100;
+    uint8_t rogueCh = 0;
+    uint8_t rogueBssid[6] = {0};
+    uint32_t trustedBeacons = 0;
+    uint32_t alertCount = 0;
+    uint8_t currentCh = 1;
+};
+
+WatchdogSnapshot snapshotWatchdog(const WatchdogState &st) {
+    WatchdogSnapshot snap;
+    portENTER_CRITICAL(&gDefenseMux);
+    memcpy(snap.trustedSsid, st.trustedSsid, sizeof(snap.trustedSsid));
+    memcpy(snap.trustedBssid, st.trustedBssid, sizeof(snap.trustedBssid));
+    snap.trustedCh = st.trustedCh;
+    snap.trustedEncrypted = st.trustedEncrypted;
+    snap.alertActive = st.alertActive;
+    snap.alertDowngrade = st.alertDowngrade;
+    snap.alertClone = st.alertClone;
+    snap.rogueRssi = st.rogueRssi;
+    snap.rogueCh = st.rogueCh;
+    memcpy(snap.rogueBssid, st.rogueBssid, sizeof(snap.rogueBssid));
+    snap.trustedBeacons = st.trustedBeacons;
+    snap.alertCount = st.alertCount;
+    snap.currentCh = st.currentCh;
+    portEXIT_CRITICAL(&gDefenseMux);
+    return snap;
+}
+
 void watchdogRxCb(void *buf, wifi_promiscuous_pkt_type_t type) {
-    WatchdogState *st = gWatchdog;
-    if (!st || st->paused || type != WIFI_PKT_MGMT || !buf) { return; }
+    if (type != WIFI_PKT_MGMT || !buf) { return; }
 
     const wifi_promiscuous_pkt_t *pkt = static_cast<const wifi_promiscuous_pkt_t *>(buf);
     const uint8_t *f = pkt->payload;
@@ -169,54 +237,60 @@ void watchdogRxCb(void *buf, wifi_promiscuous_pkt_type_t type) {
     const uint8_t *bssid = f + 16;
     const bool privacyBit = (f[34] & 0x10) != 0;
 
-    // Parse tagged parameters starting at offset 36 to find SSID (tag 0x00)
+    // Parse tagged parameters outside critical section to find SSID (tag 0x00) and RSN (0x30)
     int off = 36;
     const int end = (len > 4) ? (len - 4) : len;
-    bool ssidMatched = false;
+    const uint8_t *ssidPtr = nullptr;
+    uint8_t ssidLen = 0;
     bool hasRsn = false;
     while (off + 2 <= end) {
         const uint8_t tag = f[off];
         const uint8_t tlen = f[off + 1];
         if (off + 2 + tlen > end) { break; }
-        if (tag == 0x00) {
-            if (tlen == st->trustedSsidLen && tlen > 0 &&
-                memcmp(f + off + 2, st->trustedSsid, tlen) == 0) {
-                ssidMatched = true;
-            }
+        if (tag == 0x00 && tlen > 0) {
+            ssidPtr = f + off + 2;
+            ssidLen = tlen;
         } else if (tag == 0x30) {
             hasRsn = true;
         }
         off += 2 + tlen;
     }
 
-    if (!ssidMatched) { return; }
+    if (!ssidPtr || ssidLen == 0) { return; }
 
-    const bool sameBssid = (memcmp(bssid, st->trustedBssid, 6) == 0);
     const bool isOpenNow = (!privacyBit && !hasRsn);
+    const int8_t rssi = static_cast<int8_t>(pkt->rx_ctrl.rssi);
 
-    if (sameBssid) {
-        st->trustedBeacons = st->trustedBeacons + 1;
-        if (st->trustedEncrypted && isOpenNow) {
+    portENTER_CRITICAL(&gDefenseMux);
+    WatchdogState *st = gWatchdog;
+    if (st && !st->paused && ssidLen == st->trustedSsidLen &&
+        memcmp(ssidPtr, st->trustedSsid, ssidLen) == 0) {
+        const bool sameBssid = (memcmp(bssid, st->trustedBssid, 6) == 0);
+        if (sameBssid) {
+            st->trustedBeacons = st->trustedBeacons + 1;
+            if (st->trustedEncrypted && isOpenNow) {
+                memcpy(st->rogueBssid, bssid, 6);
+                st->rogueRssi = rssi;
+                st->rogueCh = st->currentCh;
+                st->alertDowngrade = true;
+                st->alertActive = true;
+                st->alertCount = st->alertCount + 1;
+            }
+        } else {
+            // Cloned SSID from an unauthorized BSSID (Evil Twin / Rogue AP)
             memcpy(st->rogueBssid, bssid, 6);
-            st->rogueRssi = static_cast<int8_t>(pkt->rx_ctrl.rssi);
+            st->rogueRssi = rssi;
             st->rogueCh = st->currentCh;
-            st->alertDowngrade = true;
+            st->alertClone = true;
+            if (st->trustedEncrypted && isOpenNow) { st->alertDowngrade = true; }
             st->alertActive = true;
             st->alertCount = st->alertCount + 1;
         }
-    } else {
-        // Cloned SSID from an unauthorized BSSID (Evil Twin / Rogue AP)
-        memcpy(st->rogueBssid, bssid, 6);
-        st->rogueRssi = static_cast<int8_t>(pkt->rx_ctrl.rssi);
-        st->rogueCh = st->currentCh;
-        st->alertClone = true;
-        if (st->trustedEncrypted && isOpenNow) { st->alertDowngrade = true; }
-        st->alertActive = true;
-        st->alertCount = st->alertCount + 1;
     }
+    portEXIT_CRITICAL(&gDefenseMux);
 }
 
-bool logWatchdogAlertToSd(const WatchdogState &st) {
+bool logWatchdogAlertToSd(const WatchdogSnapshot &snap) {
     if (!ensureCaptureDirs()) { return false; }
     const String path = String(kReportsDir) + "/watchdog_alerts.csv";
     const bool needHdr = !SD.exists(path);
@@ -225,17 +299,17 @@ bool logWatchdogAlertToSd(const WatchdogState &st) {
     if (needHdr) {
         f.println("timestamp_ms,trusted_ssid,trusted_bssid,rogue_bssid,rogue_ch,rogue_rssi,reason");
     }
-    String reason = st.alertClone && st.alertDowngrade ? "CLONE+OPEN_DOWNGRADE"
-                    : st.alertClone                    ? "BSSID_CLONE"
-                                                       : "OPEN_DOWNGRADE";
+    String reason = snap.alertClone && snap.alertDowngrade ? "CLONE+OPEN_DOWNGRADE"
+                    : snap.alertClone                      ? "BSSID_CLONE"
+                                                           : "OPEN_DOWNGRADE";
     f.printf(
         "%lu,%s,%s,%s,%u,%d,%s\n",
         static_cast<unsigned long>(millis()),
-        st.trustedSsid,
-        fmtMac6(st.trustedBssid).c_str(),
-        fmtMac6(st.rogueBssid).c_str(),
-        static_cast<unsigned>(st.rogueCh),
-        static_cast<int>(st.rogueRssi),
+        escapeCsvField(snap.trustedSsid).c_str(),
+        fmtMac6(snap.trustedBssid).c_str(),
+        fmtMac6(snap.rogueBssid).c_str(),
+        static_cast<unsigned>(snap.rogueCh),
+        static_cast<int>(snap.rogueRssi),
         reason.c_str()
     );
     f.close();
@@ -336,8 +410,7 @@ struct RaShieldState {
 RaShieldState *gShield = nullptr;
 
 void raShieldRxCb(void *buf, wifi_promiscuous_pkt_type_t type) {
-    RaShieldState *st = gShield;
-    if (!st || type != WIFI_PKT_MGMT || !buf) { return; }
+    if (type != WIFI_PKT_MGMT || !buf) { return; }
 
     const wifi_promiscuous_pkt_t *pkt = static_cast<const wifi_promiscuous_pkt_t *>(buf);
     const uint8_t *f = pkt->payload;
@@ -345,30 +418,41 @@ void raShieldRxCb(void *buf, wifi_promiscuous_pkt_type_t type) {
 
     const uint8_t sub = (f[0] & 0xF0) >> 4;
     if (sub == 0x0C || sub == 0x0A) {
-        st->deauthWindow = st->deauthWindow + 1;
-        memcpy(st->lastDeauthBssid, f + 16, 6);
-        st->hasDeauthBssid = true;
+        portENTER_CRITICAL(&gDefenseMux);
+        RaShieldState *st = gShield;
+        if (st) {
+            st->deauthWindow = st->deauthWindow + 1;
+            memcpy(st->lastDeauthBssid, f + 16, 6);
+            st->hasDeauthBssid = true;
+        }
+        portEXIT_CRITICAL(&gDefenseMux);
     } else if (sub == 0x08) {
-        st->beaconWindow = st->beaconWindow + 1;
-        // Tiny lock-free unique BSSID counter (zero malloc) to spot Beacon/SSID floods
+        // Compute FNV-1a BSSID hash outside critical section
         uint32_t h = 2166136261u;
         for (int i = 0; i < 6; ++i) {
             h ^= f[16 + i];
             h *= 16777619u;
         }
         if (h == 0) h = 1;
-        const uint16_t count = st->uniqueBeacons;
-        bool exists = false;
-        for (uint16_t i = 0; i < count && i < RaShieldState::kSeenCap; ++i) {
-            if (st->seenBssidHashes[i] == h) {
-                exists = true;
-                break;
+
+        portENTER_CRITICAL(&gDefenseMux);
+        RaShieldState *st = gShield;
+        if (st) {
+            st->beaconWindow = st->beaconWindow + 1;
+            const uint16_t count = st->uniqueBeacons;
+            bool exists = false;
+            for (uint16_t i = 0; i < count && i < RaShieldState::kSeenCap; ++i) {
+                if (st->seenBssidHashes[i] == h) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists && count < RaShieldState::kSeenCap) {
+                st->seenBssidHashes[count] = h;
+                st->uniqueBeacons = count + 1;
             }
         }
-        if (!exists && count < RaShieldState::kSeenCap) {
-            st->seenBssidHashes[count] = h;
-            st->uniqueBeacons = count + 1;
-        }
+        portEXIT_CRITICAL(&gDefenseMux);
     }
 }
 
@@ -412,10 +496,14 @@ void runRaWatchdog() {
         return;
     }
 
+    portENTER_CRITICAL(&gDefenseMux);
     gWatchdog = st.get();
+    portEXIT_CRITICAL(&gDefenseMux);
     if (!startMgmtPromiscuous(watchdogRxCb, st->trustedCh)) {
-        gWatchdog = nullptr;
         stopMgmtPromiscuous();
+        portENTER_CRITICAL(&gDefenseMux);
+        gWatchdog = nullptr;
+        portEXIT_CRITICAL(&gDefenseMux);
         displayError("Watchdog radio init failed", true);
         return;
     }
@@ -434,6 +522,7 @@ void runRaWatchdog() {
     };
 
     auto drawBody = [&]() {
+        const WatchdogSnapshot snap = snapshotWatchdog(*st);
         const uint16_t pri = bruceConfig.priColor;
         const uint16_t sec = bruceConfig.secColor;
         const uint16_t bg = bruceConfig.bgColor;
@@ -445,7 +534,7 @@ void runRaWatchdog() {
         tft.setTextSize(FP);
         tft.setTextColor(pri, hdrBg);
         tft.drawString("// RA WATCHDOG (0 TX)", innerX + 4, hdrY + 4, 1);
-        tft.drawRightString("CH " + String(st->currentCh), innerX + innerW - 4, hdrY + 4, 1);
+        tft.drawRightString("CH " + String(snap.currentCh), innerX + innerW - 4, hdrY + 4, 1);
 
         // Trusted AP Baseline card
         const int card1Y = hdrY + 20;
@@ -453,32 +542,33 @@ void runRaWatchdog() {
         tft.fillRect(innerX, card1Y, innerW, card1H, bg);
         tft.drawRoundRect(innerX, card1Y, innerW, card1H, 3, border);
         tft.setTextColor(pri, bg);
-        String tLine = "PINNED: " + String(st->trustedSsid) + (st->trustedEncrypted ? " [ENC]" : " [OPEN]");
+        String tLine =
+            "PINNED: " + String(snap.trustedSsid) + (snap.trustedEncrypted ? " [ENC]" : " [OPEN]");
         tft.drawString(clipDef(tLine, maxC), innerX + 5, card1Y + 5, 1);
         tft.setTextColor(sec, bg);
-        String tMac = "MAC: " + fmtMac6(st->trustedBssid) + " | CH " + String(st->trustedCh) +
-                      " | OK:" + String(st->trustedBeacons);
+        String tMac = "MAC: " + fmtMac6(snap.trustedBssid) + " | CH " + String(snap.trustedCh) +
+                      " | OK:" + String(snap.trustedBeacons);
         tft.drawString(clipDef(tMac, maxC), innerX + 5, card1Y + 18, 1);
 
         // Live Threat / Alert card
         const int card2Y = card1Y + card1H + 5;
         const int card2H = btnY - card2Y - 5;
-        if (st->alertActive) {
+        if (snap.alertActive) {
             tft.fillRoundRect(innerX, card2Y, innerW, card2H, 3, kDefAlertBg);
             tft.drawRoundRect(innerX, card2Y, innerW, card2H, 3, kDefRed);
             tft.setTextColor(kDefRed, kDefAlertBg);
             tft.drawCentreString("! ROGUE AP / CLONE ALERT !", tftWidth / 2, card2Y + 6, 1);
             tft.setTextColor(0xFFFF, kDefAlertBg);
-            String rLine = "MAC: " + fmtMac6(st->rogueBssid) + " (" + String(st->rogueRssi) + "dBm)";
+            String rLine = "MAC: " + fmtMac6(snap.rogueBssid) + " (" + String(snap.rogueRssi) + "dBm)";
             tft.drawString(clipDef(rLine, maxC), innerX + 5, card2Y + 20, 1);
             tft.setTextColor(kDefAmber, kDefAlertBg);
-            String reason = st->alertClone && st->alertDowngrade ? "CLONE + OPEN DOWNGRADE"
-                            : st->alertClone                     ? "REASON: BSSID MISMATCH (EVIL TWIN)"
-                                                                 : "REASON: SECURITY DOWNGRADE TO OPEN";
+            String reason = snap.alertClone && snap.alertDowngrade ? "CLONE + OPEN DOWNGRADE"
+                            : snap.alertClone                      ? "REASON: BSSID MISMATCH (EVIL TWIN)"
+                                                                   : "REASON: SECURITY DOWNGRADE TO OPEN";
             tft.drawString(clipDef(reason, maxC), innerX + 5, card2Y + 33, 1);
             if (card2H >= 52) {
                 tft.drawString(
-                    "CH " + String(st->rogueCh) + " | Alerts: " + String(st->alertCount),
+                    "CH " + String(snap.rogueCh) + " | Alerts: " + String(snap.alertCount),
                     innerX + 5,
                     card2Y + 46,
                     1
@@ -526,17 +616,17 @@ void runRaWatchdog() {
         if (now - lastHopMs >= dwell) {
             lastHopMs = now;
             // Alternate back to trustedCh every 3 hops so clones on home channel are caught fast
-            if (sweepIdx % 3 == 0) {
-                st->currentCh = st->trustedCh;
-            } else {
-                st->currentCh = (st->currentCh % 11) + 1;
-            }
+            uint8_t nextCh = (sweepIdx % 3 == 0) ? st->trustedCh : ((st->currentCh % 11) + 1);
+            portENTER_CRITICAL(&gDefenseMux);
+            st->currentCh = nextCh;
+            portEXIT_CRITICAL(&gDefenseMux);
             ++sweepIdx;
-            (void)esp_wifi_set_channel(st->currentCh, WIFI_SECOND_CHAN_NONE);
+            (void)esp_wifi_set_channel(nextCh, WIFI_SECOND_CHAN_NONE);
         }
 
-        if (st->alertActive && !loggedAuto && sdcardMounted) {
-            loggedAuto = logWatchdogAlertToSd(*st);
+        if (!loggedAuto && sdcardMounted) {
+            const WatchdogSnapshot snap = snapshotWatchdog(*st);
+            if (snap.alertActive) { loggedAuto = logWatchdogAlertToSd(snap); }
         }
 
         if (now - lastUiMs >= 450) {
@@ -556,17 +646,22 @@ void runRaWatchdog() {
         }
         if (check(EscPress) || hit == 2) { break; }
         if (hit == 0 || check(SelPress)) {
+            portENTER_CRITICAL(&gDefenseMux);
             st->paused = true;
+            portEXIT_CRITICAL(&gDefenseMux);
             stopMgmtPromiscuous();
             if (!pickTrustedApForWatchdog(*st)) { break; }
             loggedAuto = false;
             if (!startMgmtPromiscuous(watchdogRxCb, st->trustedCh)) { break; }
+            portENTER_CRITICAL(&gDefenseMux);
             st->paused = false;
+            portEXIT_CRITICAL(&gDefenseMux);
             drawFull();
         } else if (hit == 1 || check(NextPress)) {
-            if (!st->alertActive) {
+            const WatchdogSnapshot snap = snapshotWatchdog(*st);
+            if (!snap.alertActive) {
                 displayInfo("No rogue alert to log", true);
-            } else if (logWatchdogAlertToSd(*st)) {
+            } else if (logWatchdogAlertToSd(snap)) {
                 displaySuccess("Alert logged to SD", true);
             } else {
                 displayWarning("No SD card mounted", true);
@@ -579,8 +674,10 @@ void runRaWatchdog() {
 #if defined(HAS_TOUCH)
     touchZoneOutsideFooterEnabled = prevTouchZone;
 #endif
-    gWatchdog = nullptr;
     stopMgmtPromiscuous();
+    portENTER_CRITICAL(&gDefenseMux);
+    gWatchdog = nullptr;
+    portEXIT_CRITICAL(&gDefenseMux);
 }
 
 void runBleSentinel() {
@@ -822,10 +919,14 @@ void runRaShieldIds() {
 
     if (sdcardMounted) { (void)ensureCaptureDirs(); }
 
+    portENTER_CRITICAL(&gDefenseMux);
     gShield = st.get();
+    portEXIT_CRITICAL(&gDefenseMux);
     if (!startMgmtPromiscuous(raShieldRxCb, st->currentCh)) {
-        gShield = nullptr;
         stopMgmtPromiscuous();
+        portENTER_CRITICAL(&gDefenseMux);
+        gShield = nullptr;
+        portEXIT_CRITICAL(&gDefenseMux);
         displayError("IDS radio init failed", true);
         return;
     }
@@ -941,13 +1042,23 @@ void runRaShieldIds() {
         const uint32_t now = millis();
         if (now - winStartMs >= kDwellMs) {
             const uint32_t elapsed = max<uint32_t>(1, now - winStartMs);
-            const uint32_t dCnt = st->deauthWindow;
-            const uint32_t bCnt = st->beaconWindow;
-            const uint16_t uBssids = st->uniqueBeacons;
+            uint32_t dCnt = 0;
+            uint32_t bCnt = 0;
+            uint16_t uBssids = 0;
+            bool hasDeauthBssid = false;
+            uint8_t deauthBssid[6] = {0};
 
+            portENTER_CRITICAL(&gDefenseMux);
+            dCnt = st->deauthWindow;
+            bCnt = st->beaconWindow;
+            uBssids = st->uniqueBeacons;
+            hasDeauthBssid = st->hasDeauthBssid;
+            memcpy(deauthBssid, st->lastDeauthBssid, sizeof(deauthBssid));
             st->deauthWindow = 0;
             st->beaconWindow = 0;
             st->uniqueBeacons = 0;
+            st->hasDeauthBssid = false;
+            portEXIT_CRITICAL(&gDefenseMux);
             winStartMs = now;
 
             st->lastDeauthRate = (dCnt * 1000UL) / elapsed;
@@ -959,10 +1070,10 @@ void runRaShieldIds() {
                 st->lastIncident = "DEAUTH FLOOD on CH " + String(st->currentCh) + " (" +
                                    String(st->lastDeauthRate) + "/s)";
                 st->lastIncidentMeta =
-                    st->hasDeauthBssid ? ("BSSID: " + fmtMac6(st->lastDeauthBssid)) : "Target: Broadcast";
+                    hasDeauthBssid ? ("BSSID: " + fmtMac6(deauthBssid)) : "Target: Broadcast";
                 if (now - st->lastSdLogMs >= 5000) {
                     st->lastSdLogMs = now;
-                    logShieldIncidentToSd("DEAUTH_FLOOD", st->currentCh, st->lastDeauthRate, st->lastDeauthBssid);
+                    logShieldIncidentToSd("DEAUTH_FLOOD", st->currentCh, st->lastDeauthRate, deauthBssid);
                 }
             } else if (uBssids >= st->spamThreshold) {
                 ++st->totalAlerts;
@@ -1024,8 +1135,10 @@ void runRaShieldIds() {
 #if defined(HAS_TOUCH)
     touchZoneOutsideFooterEnabled = prevTouchZone;
 #endif
-    gShield = nullptr;
     stopMgmtPromiscuous();
+    portENTER_CRITICAL(&gDefenseMux);
+    gShield = nullptr;
+    portEXIT_CRITICAL(&gDefenseMux);
 }
 
 } // namespace eye_of_ra

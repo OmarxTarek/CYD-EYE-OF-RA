@@ -40,6 +40,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: EyeOfRa-CYD-2432S028
-          path: Bruce-*.bin
+          path: EyeOfRa-*.bin
           retention-days: 14
           if-no-files-found: error

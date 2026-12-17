@@ -158,26 +158,6 @@ struct EyeRaCaptureRecord {
     char decrypted_text[kEyeRaMaxCiphertextLen + 1];
 };
 
-// Decoded packet record used by eye_ra_espnow / eye_ra_sniffer / crypto_link_runner.
-struct EyeRaDecodedRecord {
-    uint32_t timestamp_ms;
-    uint8_t sender_mac[6];
-    uint8_t sender_id;
-    uint16_t seq;
-    CipherSuite suite;
-    uint8_t flags;
-    int8_t rssi;
-    uint16_t ciphertext_len;
-    TagVerifyState tag_state;
-    bool tag_valid;
-    char sender_mac_str[18];
-    char status_banner[28];
-    char cipher_hex[EYE_RA_MAX_CIPHERTEXT * 2 + 1];
-    char decrypted_text[EYE_RA_MAX_CIPHERTEXT + 1];
-};
-
-using CaptureSinkCallback = void (*)(const EyeRaDecodedRecord &record);
-
 bool isValidCipherSuite(uint8_t rawSuiteId);
 const char *cipherSuiteToName(CipherSuite suite);
 const char *cipherSuiteName(CipherSuite suite);
@@ -194,27 +174,6 @@ size_t serializeEyeRaFrame(const EyeRaFrame &frame, uint8_t *outBuf, size_t outC
 bool parseEyeRaWireFrame(const uint8_t *wireBuf, size_t wireLen, EyeRaFrame &outFrame);
 size_t serializeFrame(const EyeRaFrame &frame, uint8_t *outWire, size_t outCap);
 bool deserializeFrame(const uint8_t *wire, size_t wireLen, EyeRaFrame &outFrame);
-
-// Frame construction & decoding (compatibility wrappers sharing 22-byte header AAD)
-bool buildEncryptedFrame(
-    CipherSuite suite,
-    uint8_t senderId,
-    uint16_t seq,
-    const char *plaintext,
-    bool tamperBit,
-    const uint8_t psk[EYE_RA_PSK_LEN],
-    EyeRaFrame &outFrame
-);
-
-bool decodeFrame(
-    const EyeRaFrame &frame,
-    const uint8_t senderMac[6],
-    int8_t rssi,
-    uint32_t timestampMs,
-    bool pskEnabled,
-    const uint8_t psk[EYE_RA_PSK_LEN],
-    EyeRaDecodedRecord &outRecord
-);
 
 // Strict 802.11 ESP-NOW Vendor Action frame extractor (0xD0 / 18:FE:34 / 0x5241)
 bool extractEyeRaFrom80211Action(

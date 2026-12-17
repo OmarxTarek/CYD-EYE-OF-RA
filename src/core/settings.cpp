@@ -8,13 +8,17 @@
 #endif
 #include "modules/ble_api/ble_api.hpp"
 #include "modules/others/qrcode_menu.h"
+#if !defined(EYE_OF_RA_LEAN_MENU)
 #include "modules/rf/rf_utils.h" // for initRfModule
+#endif
 #include "mykeyboard.h"
 #include "powerSave.h"
 #include "sd_functions.h"
 #include "settingsColor.h"
 #include "utils.h"
+#if !defined(EYE_OF_RA_LEAN_MENU)
 #include <ELECHOUSE_CC1101_SRC_DRV.h>
+#endif
 #include <globals.h>
 #include <nvs.h>
 #if defined(HAS_RESISTIVE_TOUCH)
@@ -743,11 +747,13 @@ void setRFModuleMenu() {
             bruceConfigPins.setCC1101Pins(preset.pins);
             bruceConfigPins.setNrf24Pins(preset.pins);
         }
+#if !defined(EYE_OF_RA_LEAN_MENU)
         if (initRfModule()) {
             bruceConfigPins.setRfModule(CC1101_SPI_MODULE);
             deinitRfModule();
             return;
         }
+#endif
         // else display an error
         displayError("CC1101 not found", true);
         if (presetIdx >= 0 && bruceConfigPins.CC1101_presets[presetIdx].wiringQrUrl)
