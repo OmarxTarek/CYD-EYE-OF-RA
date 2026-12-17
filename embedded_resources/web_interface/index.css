@@ -1,7 +1,8 @@
 :root {
-  --color: #ff3ec8;
-  --background: #242424;
-  --light-color: color-mix(in srgb, var(--color) 20%, gray 20%);
+  --color: #fbff00;
+  --background: #070709;
+  --panel: #101015;
+  --light-color: color-mix(in srgb, var(--color) 18%, #15151a 82%);
 }
 * {
   -webkit-box-sizing: border-box;
@@ -96,20 +97,37 @@ svg > path {
   top: 0;
 }
 .container {
-  max-width: 800px;
+  max-width: 860px;
   margin: auto;
   border: 1px solid var(--color);
+  border-radius: 8px;
+  overflow: hidden;
+  background-color: var(--panel);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
 }
 .container .header {
   display: flex;
   justify-content: space-between;
   border-bottom: 1px solid var(--color);
   align-items: center;
+  background: linear-gradient(90deg, var(--light-color), var(--panel));
 }
 .container .header .title {
   padding: 9px 12px;
   cursor: pointer;
-  text-align: center;
+  text-align: left;
+  font-weight: bold;
+  letter-spacing: 0.05em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.eor-chip {
+  font-size: 10px;
+  padding: 1px 6px;
+  border: 1px solid var(--color);
+  border-radius: 3px;
+  background: var(--background);
 }
 .left-part,
 .right-part {

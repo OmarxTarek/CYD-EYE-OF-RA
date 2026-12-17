@@ -464,7 +464,13 @@ async function fetchSystemInfo() {
   Dialog.loading.show("Fetching system info...");
   let req = await requestGet("/systeminfo");
   let info = JSON.parse(req);
-  $(".bruce-version").textContent = info.BRUCE_VERSION;
+  $(".eor-version").textContent = info.EOR_VERSION || "2.0";
+  if ($(".eor-board-tag") && info.BOARD_TAG) {
+    $(".eor-board-tag").textContent = info.BOARD_TAG;
+  }
+  if ($(".eor-heap") && info.FREE_HEAP_KB !== undefined) {
+    $(".eor-heap").textContent = `${info.FREE_HEAP_KB} KB`;
+  }
   $(".free-space .free-sd span").innerHTML =
     `${info.SD.used} / ${info.SD.total}`;
   $(".free-space .free-fs span").innerHTML =

@@ -1,6 +1,7 @@
 #include "main_menu.h"
 #include "display.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
+#include "modules/eye_of_ra/ui/logo_bits.h"
 #include "utils.h"
 #include <globals.h>
 
@@ -54,6 +55,7 @@ void MainMenu::begin(void) {
 
     bool gridStyle = bruceConfig.mainMenuStyle == MAIN_MENU_GRID;
     bool splitDeckStyle = bruceConfig.mainMenuStyle == MAIN_MENU_SPLIT_DECK;
+    bool dockStyle = bruceConfig.mainMenuStyle == MAIN_MENU_DOCK;
 
     // Option::hover is a plain function pointer, so all renderers stay capture-less
     // and resolve their own position from the item pointer they receive.
@@ -83,6 +85,12 @@ void MainMenu::begin(void) {
             mainMenu.drawSplitDeck(mainMenu.gridIndexOf(static_cast<MenuItemInterface *>(menuItem)));
             return true;
         };
+    } else if (dockStyle) {
+        renderItem = [](void *menuItem, bool shouldRender) {
+            if (!shouldRender) return false;
+            mainMenu.drawDock(mainMenu.gridIndexOf(static_cast<MenuItemInterface *>(menuItem)));
+            return true;
+        };
     }
 
     std::vector<String> l = bruceConfig.disabledMenus;
@@ -109,7 +117,7 @@ void MainMenu::begin(void) {
         _gridLastIndex = -1;
         _gridRedrawAll = true;
         mainMenuGridColumns = _grid.cols;
-    } else if (splitDeckStyle) {
+    } else if (splitDeckStyle || dockStyle) {
         _gridLastIndex = -1;
         _gridRedrawAll = true;
         mainMenuGridColumns = 1;
@@ -261,11 +269,52 @@ static uint16_t scaleRgb565(uint16_t c, uint8_t num, uint8_t den) {
 }
 
 static const char *commandQuadSubtitle(const String &label) {
-    if (label == "EOR") return "TOOLS * CFG * UI";
-    if (label == "WiFi") return "3-CYD * SNIFF * LAB";
-    if (label == "BLE") return "SCAN * SPAM * SUITE";
-    if (label == "Files") return "SD * EXPORT * WEB";
+    if (label == "EOR") return "UI * THEME * INFO";
+    if (label == "WiFi") return "3-CYD * AUDIT * IDS";
+    if (label == "BLE") return "SENTINEL * SCAN";
+    if (label == "Files") return "SD * LOGS * WEBUI";
     return "";
+}
+
+static const char *dockModuleTag(const String &label) {
+    if (label == "EOR") return "SYS";
+    if (label == "WiFi") return "2.4G";
+    if (label == "BLE") return "BT";
+    if (label == "Files") return "FS";
+    return "MOD";
+}
+
+static void drawCompactEyeLogo(int cx, int cy, int dstH, uint16_t fg, uint16_t bg) {
+    if (dstH < 20) dstH = 20;
+    if (dstH > 64) dstH = 64;
+    const int dstW = (dstH * eye_of_ra::kEyeLogoCols) / eye_of_ra::kEyeLogoRows;
+    const int x0 = cx - dstW / 2;
+    const int y0 = cy - dstH / 2;
+    const uint16_t palette[4] = {bg, scaleRgb565(fg, 1, 4), scaleRgb565(fg, 1, 2), scaleRgb565(fg, 7, 8)};
+
+    auto sampleSrc = [](int sx, int sy) -> uint8_t {
+        if (sx < 0 || sx >= eye_of_ra::kEyeLogoCols || sy < 0 || sy >= eye_of_ra::kEyeLogoRows) return 0;
+        const int idx = sy * eye_of_ra::kEyeLogoCols + sx;
+        const uint8_t byteVal = pgm_read_byte(&eye_of_ra::kEyeLogoPacked[idx >> 2]);
+        return (byteVal >> ((idx & 3) * 2)) & 0x03;
+    };
+
+    for (int dy = 0; dy < dstH; ++dy) {
+        const int sy0 = (dy * eye_of_ra::kEyeLogoRows) / dstH;
+        const int sy1 = ((dy + 1) * eye_of_ra::kEyeLogoRows - 1) / dstH;
+        for (int dx = 0; dx < dstW; ++dx) {
+            const int sx0 = (dx * eye_of_ra::kEyeLogoCols) / dstW;
+            const int sx1 = ((dx + 1) * eye_of_ra::kEyeLogoCols - 1) / dstW;
+            uint8_t best = 0;
+            for (int sy = sy0; sy <= sy1; ++sy) {
+                for (int sx = sx0; sx <= sx1; ++sx) {
+                    const uint8_t v = sampleSrc(sx, sy);
+                    if (v > best) best = v;
+                }
+            }
+            if (best > 0) { tft.drawPixel(x0 + dx, y0 + dy, palette[best]); }
+        }
+    }
 }
 
 static const char *splitDeckTitle(const String &label) {
@@ -317,10 +366,13 @@ void MainMenu::drawGridCell(int index, bool selected) {
     const uint16_t pri = bruceConfig.priColor;
     const uint16_t sec = bruceConfig.secColor;
     const uint16_t bg = bruceConfig.bgColor;
-    const uint16_t kCardBorder = scaleRgb565(pri, 3, 10);
+    const uint16_t kCardBorder = scaleRgb565(pri, 1, 5);
+    const uint16_t kCardIdleBg = scaleRgb565(pri, 1, 22);
+    const uint16_t kCardSelBg = scaleRgb565(pri, 1, 8);
 
-    uint16_t cardBg = selected ? pri : bg;
-    uint16_t cardFg = selected ? bg : pri;
+    // Stealth Dark: smoked obsidian card with crisp accent outline + 3px spine (no blinding yellow flood)
+    uint16_t cardBg = selected ? kCardSelBg : kCardIdleBg;
+    uint16_t cardFg = selected ? pri : scaleRgb565(pri, 2, 3);
 
     const int cx = x + 3;
     const int cy = y + 3;
@@ -329,46 +381,45 @@ void MainMenu::drawGridCell(int index, bool selected) {
 
     tft.fillRect(x, y, _grid.cellW, _grid.cellH, bg);
     tft.fillRoundRect(cx, cy, cw, ch, 5, cardBg);
-    if (!selected) {
+    if (selected) {
+        tft.fillRect(cx + 1, cy + 4, 3, ch - 8, pri);
+        tft.drawRoundRect(cx, cy, cw, ch, 5, pri);
+    } else {
         tft.drawRoundRect(cx, cy, cw, ch, 5, kCardBorder);
-        // Subtle tactical corner ticks
-        tft.drawFastHLine(cx + 4, cy, 8, sec);
-        tft.drawFastHLine(cx + cw - 12, cy + ch - 1, 8, sec);
+        tft.drawFastHLine(cx + 5, cy, 8, scaleRgb565(pri, 2, 5));
+        tft.drawFastHLine(cx + cw - 13, cy + ch - 1, 8, scaleRgb565(pri, 2, 5));
     }
 
     if (quadCards) {
-        // Top header row inside card: index number (01..04) on left, OK pill or dot on right
         char idxBuf[6];
         snprintf(idxBuf, sizeof(idxBuf), "%02d", index + 1);
         tft.setTextSize(FP);
-        tft.setTextColor(selected ? bg : kCardBorder, cardBg);
-        tft.drawString(idxBuf, cx + 6, cy + 4, 1);
+        tft.setTextColor(selected ? pri : scaleRgb565(pri, 2, 5), cardBg);
+        tft.drawString(idxBuf, cx + 8, cy + 4, 1);
 
         if (selected) {
             const int pillW = 20;
             const int pillH = 11;
             const int pillX = cx + cw - pillW - 5;
             const int pillY = cy + 3;
-            tft.fillRoundRect(pillX, pillY, pillW, pillH, 2, bg);
-            tft.setTextColor(pri, bg);
+            tft.drawRoundRect(pillX, pillY, pillW, pillH, 2, pri);
+            tft.setTextColor(pri, cardBg);
             tft.drawCentreString("OK", pillX + pillW / 2, pillY + 2, 1);
         } else {
             tft.fillCircle(cx + cw - 9, cy + 8, 2, kCardBorder);
         }
 
-        // Centered icon between top header and bottom title+subtitle
         const int iconCenterYPos = cy + 14 + _grid.iconBox / 2;
         MenuItemInterface *item = static_cast<MenuItemInterface *>(options[index].hoverPointer);
         if (item) {
             item->drawIconInBox(x + _grid.cellW / 2, iconCenterYPos, _grid.iconBox, cardFg, cardBg);
         }
 
-        // Title + 3-word subtitle at bottom of card (auto-clipped to fit portrait or landscape)
         const int subY = cy + ch - LH * FP - 4;
         const int titleY = subY - LH * _grid.labelSize - 2;
         int maxChars = (cw - 8) / (LW * _grid.labelSize);
         tft.setTextSize(_grid.labelSize);
-        tft.setTextColor(cardFg, cardBg);
+        tft.setTextColor(selected ? TFT_WHITE : cardFg, cardBg);
         tft.drawCentreString(options[index].label.substring(0, maxChars), x + _grid.cellW / 2, titleY, 1);
 
         const char *sub = commandQuadSubtitle(options[index].label);
@@ -379,7 +430,7 @@ void MainMenu::drawGridCell(int index, bool selected) {
                 subStr = subStr.substring(0, maxSubChars);
             }
             tft.setTextSize(FP);
-            tft.setTextColor(selected ? bg : sec, cardBg);
+            tft.setTextColor(selected ? sec : scaleRgb565(sec, 2, 3), cardBg);
             tft.drawCentreString(subStr, x + _grid.cellW / 2, subY, 1);
         }
         return;
@@ -475,25 +526,31 @@ void MainMenu::drawSplitDeck(int index) {
         snprintf(codeBuf, sizeof(codeBuf), "%02d", i + 1);
 
         if (isSel) {
-            tft.fillRoundRect(railX, ty, railW, tabH, 4, pri);
+            const uint16_t selFill = scaleRgb565(pri, 1, 8);
+            tft.fillRoundRect(railX, ty, railW, tabH, 4, selFill);
+            tft.fillRect(railX + 1, ty + 2, 3, tabH - 4, pri);
+            tft.drawRoundRect(railX, ty, railW, tabH, 4, pri);
             tft.setTextSize(FP);
-            tft.setTextColor(bg, pri);
-            tft.drawString(codeBuf, railX + 6, ty + (tabH - LH * FP) / 2, 1);
+            tft.setTextColor(pri, selFill);
+            tft.drawString(codeBuf, railX + 8, ty + (tabH - LH * FP) / 2, 1);
 
             tft.setTextSize(FM);
-            tft.drawString(options[i].label, railX + 24, ty + (tabH - LH * FM) / 2, 1);
+            tft.setTextColor(TFT_WHITE, selFill);
+            tft.drawString(options[i].label, railX + 26, ty + (tabH - LH * FM) / 2, 1);
+            tft.setTextColor(pri, selFill);
             tft.drawRightString(">", railX + railW - 6, ty + (tabH - LH * FM) / 2, 1);
         } else {
-            tft.fillRoundRect(railX, ty, railW, tabH, 4, bg);
-            tft.drawRoundRect(railX, ty, railW, tabH, 4, kBorder);
+            const uint16_t idleFill = scaleRgb565(pri, 1, 22);
+            tft.fillRoundRect(railX, ty, railW, tabH, 4, idleFill);
+            tft.drawRoundRect(railX, ty, railW, tabH, 4, scaleRgb565(pri, 1, 5));
 
             tft.setTextSize(FP);
-            tft.setTextColor(kBorder, bg);
-            tft.drawString(codeBuf, railX + 6, ty + (tabH - LH * FP) / 2, 1);
+            tft.setTextColor(scaleRgb565(pri, 2, 5), idleFill);
+            tft.drawString(codeBuf, railX + 8, ty + (tabH - LH * FP) / 2, 1);
 
             tft.setTextSize(FM);
-            tft.setTextColor(sec, bg);
-            tft.drawString(options[i].label, railX + 24, ty + (tabH - LH * FM) / 2, 1);
+            tft.setTextColor(sec, idleFill);
+            tft.drawString(options[i].label, railX + 26, ty + (tabH - LH * FM) / 2, 1);
         }
     }
 
@@ -551,10 +608,12 @@ void MainMenu::drawSplitDeck(int index) {
         }
     }
 
-    // Bottom [ LAUNCH > ] bar inside Hero Panel
-    tft.fillRoundRect(heroX + 8, launchY, heroW - 16, launchH, 3, pri);
+    // Bottom [ OPEN > ] bar inside Hero Panel (stealth smoked accent)
+    const uint16_t launchFill = scaleRgb565(pri, 1, 7);
+    tft.fillRoundRect(heroX + 8, launchY, heroW - 16, launchH, 3, launchFill);
+    tft.drawRoundRect(heroX + 8, launchY, heroW - 16, launchH, 3, pri);
     tft.setTextSize(FP);
-    tft.setTextColor(bg, pri);
+    tft.setTextColor(pri, launchFill);
     String launchLbl = "[ OPEN " + options[index].label + " > ]";
     launchLbl.toUpperCase();
     tft.drawCentreString(launchLbl, heroX + heroW / 2, launchY + (launchH - LH * FP) / 2, 1);
@@ -562,6 +621,203 @@ void MainMenu::drawSplitDeck(int index) {
 #if defined(HAS_TOUCH)
     TouchFooter();
 #endif
+    _gridLastIndex = index;
+    _gridRedrawAll = false;
+}
+
+/*********************************************************************
+**  Function: drawDock
+**  Design C: Stealth Tactical Dock (Vertical-First 240x320 & Landscape)
+**  Hero Eye-of-Ra emblem panel + 4 matte full-width module dock cards
+**  with dirty-row differential redraw and zero glare.
+**********************************************************************/
+void MainMenu::drawDock(int index) {
+    const int itemCount = static_cast<int>(options.size());
+    if (itemCount < 1) return;
+    if (index < 0 || index >= itemCount) index = 0;
+
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t sec = bruceConfig.secColor;
+    const uint16_t bg = bruceConfig.bgColor;
+    const uint16_t kHeroBg = scaleRgb565(pri, 1, 18);
+    const uint16_t kBorder = scaleRgb565(pri, 1, 5);
+    const uint16_t kCardBg = scaleRgb565(pri, 1, 22);
+    const uint16_t kSelBg = scaleRgb565(pri, 1, 8);
+
+    const bool portrait = (tftHeight > tftWidth);
+    const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 4;
+    const int innerY = STATUS_BAR_HEIGHT - 1;
+    const int innerW = tftWidth - 2 * innerX;
+    const int innerH = tftHeight - innerY - BORDER_OFFSET_FROM_SCREEN_EDGE - 3;
+    const int gap = 4;
+
+    int heroX, heroY, heroW, heroH;
+    int listX, listY, listW, listH;
+    if (portrait) {
+        // Vertical 240x320: Matte Eye-of-Ra Emblem Hero on top (~86px), 4 roomy Dock Strips below
+        heroX = innerX;
+        heroY = innerY;
+        heroW = innerW;
+        heroH = 84;
+
+        listX = innerX;
+        listY = heroY + heroH + gap;
+        listW = innerW;
+        listH = innerH - heroH - gap;
+    } else {
+        // Horizontal 320x240: Matte Eye-of-Ra Emblem Hero on left (104px), 4 Dock Strips on right
+        heroX = innerX;
+        heroY = innerY;
+        heroW = 104;
+        heroH = innerH;
+
+        listX = heroX + heroW + gap;
+        listY = innerY;
+        listW = innerW - heroW - gap;
+        listH = innerH;
+    }
+
+    const int rowGap = 4;
+    const int rowH = (listH - (itemCount - 1) * rowGap) / itemCount;
+
+    auto drawDockStrip = [&](int i, bool isSel) {
+        const int ry = listY + i * (rowH + rowGap);
+        options[i].x = listX;
+        options[i].y = ry;
+        options[i].w = listW;
+        options[i].h = rowH;
+
+        const uint16_t fill = isSel ? kSelBg : kCardBg;
+        const uint16_t edge = isSel ? pri : kBorder;
+        tft.fillRoundRect(listX, ry, listW, rowH, 4, fill);
+        tft.drawRoundRect(listX, ry, listW, rowH, 4, edge);
+        if (isSel) {
+            tft.fillRect(listX + 1, ry + 3, 3, rowH - 6, pri);
+        }
+
+        // Left index + tag badge
+        char idxBuf[6];
+        snprintf(idxBuf, sizeof(idxBuf), "%02d", i + 1);
+        const int badgeW = 24;
+        const int badgeH = (rowH >= 32) ? 20 : (rowH - 6);
+        const int badgeX = listX + 7;
+        const int badgeY = ry + (rowH - badgeH) / 2;
+        const uint16_t badgeFill = isSel ? scaleRgb565(pri, 1, 5) : bg;
+        tft.fillRoundRect(badgeX, badgeY, badgeW, badgeH, 3, badgeFill);
+        tft.drawRoundRect(badgeX, badgeY, badgeW, badgeH, 3, isSel ? pri : kBorder);
+        tft.setTextSize(FP);
+        tft.setTextColor(isSel ? pri : scaleRgb565(pri, 2, 5), badgeFill);
+        tft.drawCentreString(idxBuf, badgeX + badgeW / 2, badgeY + (badgeH - LH * FP) / 2, 1);
+
+        // Module Name + 1-line capability subtitle
+        const int textX = badgeX + badgeW + 8;
+        const char *sub = commandQuadSubtitle(options[i].label);
+        if (rowH >= 34 && sub[0] != '\0') {
+            const int titleY = ry + (rowH - (LH * FM + LH * FP + 3)) / 2;
+            tft.setTextSize(FM);
+            tft.setTextColor(isSel ? TFT_WHITE : scaleRgb565(pri, 3, 4), fill);
+            tft.drawString(options[i].label, textX, titleY, 1);
+
+            String subStr(sub);
+            const int maxSub = (listW - (textX - listX) - 34) / LW;
+            if (maxSub > 3 && static_cast<int>(subStr.length()) > maxSub) {
+                subStr = subStr.substring(0, maxSub - 2) + "..";
+            }
+            tft.setTextSize(FP);
+            tft.setTextColor(isSel ? sec : scaleRgb565(sec, 2, 3), fill);
+            tft.drawString(subStr, textX, titleY + LH * FM + 3, 1);
+        } else {
+            tft.setTextSize(FM);
+            tft.setTextColor(isSel ? TFT_WHITE : sec, fill);
+            tft.drawString(options[i].label, textX, ry + (rowH - LH * FM) / 2, 1);
+        }
+
+        // Right-side pill: outlined [OK] when focused, dim tag when idle
+        const int rPillW = 26;
+        const int rPillH = 14;
+        const int rPillX = listX + listW - rPillW - 6;
+        const int rPillY = ry + (rowH - rPillH) / 2;
+        tft.setTextSize(FP);
+        if (isSel) {
+            tft.drawRoundRect(rPillX, rPillY, rPillW, rPillH, 2, pri);
+            tft.setTextColor(pri, fill);
+            tft.drawCentreString("OK", rPillX + rPillW / 2, rPillY + 3, 1);
+        } else {
+            tft.setTextColor(scaleRgb565(pri, 2, 5), fill);
+            tft.drawRightString(dockModuleTag(options[i].label), listX + listW - 7, ry + (rowH - LH * FP) / 2, 1);
+        }
+    };
+
+    const bool fullRedraw = _gridRedrawAll || (_gridRotation != bruceConfigPins.rotation) ||
+                            (_gridLastIndex < 0) || (_gridLastIndex >= itemCount);
+
+    if (fullRedraw) {
+        drawMainBorder(false);
+        _gridRotation = bruceConfigPins.rotation;
+        tft.fillRect(innerX, innerY, innerW, innerH, bg);
+
+        // Draw matte Hero Emblem Panel
+        tft.fillRoundRect(heroX, heroY, heroW, heroH, 5, kHeroBg);
+        tft.drawRoundRect(heroX, heroY, heroW, heroH, 5, kBorder);
+        // Subtle corner ticks
+        tft.drawFastHLine(heroX + 6, heroY, 12, scaleRgb565(pri, 2, 3));
+        tft.drawFastHLine(heroX + heroW - 18, heroY + heroH - 1, 12, scaleRgb565(pri, 2, 3));
+
+        if (portrait) {
+            // Left authentic Eye-of-Ra emblem + right telemetry title block
+            const int eyeH = 54;
+            const int eyeW = (eyeH * eye_of_ra::kEyeLogoCols) / eye_of_ra::kEyeLogoRows;
+            const int eyeCx = heroX + 10 + eyeW / 2;
+            const int eyeCy = heroY + heroH / 2;
+            drawCompactEyeLogo(eyeCx, eyeCy, eyeH, pri, kHeroBg);
+
+            const int infoX = heroX + eyeW + 16;
+            const int infoW = heroX + heroW - infoX - 6;
+            const int maxC = infoW / LW;
+            tft.setTextSize(FM);
+            tft.setTextColor(scaleRgb565(pri, 7, 8), kHeroBg);
+            tft.drawString("EYE OF RA", infoX, heroY + 12, 1);
+
+            tft.setTextSize(FP);
+            tft.setTextColor(sec, kHeroBg);
+            String roleStr = bruceConfig.boardTag.isEmpty() ? String("v") + eye_of_ra::kVersion + " LAB"
+                                                            : bruceConfig.boardTag;
+            if (maxC > 3 && static_cast<int>(roleStr.length()) > maxC) roleStr = roleStr.substring(0, maxC);
+            tft.drawString(roleStr, infoX, heroY + 34, 1);
+
+            String sysStr = String(sdcardMounted ? "SD:OK " : "NO-SD ") +
+                            String(ESP.getFreeHeap() / 1024) + "K";
+            if (maxC > 3 && static_cast<int>(sysStr.length()) > maxC) sysStr = sysStr.substring(0, maxC);
+            tft.setTextColor(scaleRgb565(pri, 2, 5), kHeroBg);
+            tft.drawString(sysStr, infoX, heroY + 48, 1);
+
+            tft.setTextColor(bruceConfig.stealthMode ? 0x0660 : scaleRgb565(pri, 2, 5), kHeroBg);
+            tft.drawString(bruceConfig.stealthMode ? "STEALTH: 0-TX" : "MODE: NORMAL", infoX, heroY + 64, 1);
+        } else {
+            // Horizontal: Eye emblem centered on top + title + role tag below
+            drawCompactEyeLogo(heroX + heroW / 2, heroY + 48, 46, pri, kHeroBg);
+            tft.setTextSize(FP);
+            tft.setTextColor(scaleRgb565(pri, 7, 8), kHeroBg);
+            tft.drawCentreString("EYE OF RA", heroX + heroW / 2, heroY + 86, 1);
+            tft.setTextColor(sec, kHeroBg);
+            String roleStr = bruceConfig.boardTag.isEmpty() ? (String("v") + eye_of_ra::kVersion) : bruceConfig.boardTag;
+            tft.drawCentreString(roleStr.substring(0, 14), heroX + heroW / 2, heroY + 102, 1);
+            tft.setTextColor(bruceConfig.stealthMode ? 0x0660 : scaleRgb565(pri, 2, 5), kHeroBg);
+            tft.drawCentreString(bruceConfig.stealthMode ? "STEALTH 0-TX" : (sdcardMounted ? "SD READY" : "NO-SD MODE"), heroX + heroW / 2, heroY + 120, 1);
+        }
+
+        for (int i = 0; i < itemCount; ++i) {
+            drawDockStrip(i, i == index);
+        }
+#if defined(HAS_TOUCH)
+        TouchFooter();
+#endif
+    } else if (_gridLastIndex != index) {
+        // Fast flicker-free differential repaint of only the 2 changed dock strips
+        drawDockStrip(_gridLastIndex, false);
+        drawDockStrip(index, true);
+    }
+
     _gridLastIndex = index;
     _gridRedrawAll = false;
 }

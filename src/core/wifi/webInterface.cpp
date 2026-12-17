@@ -195,9 +195,9 @@ bool checkUserWebAuth(AsyncWebServerRequest *request, bool onFailureReturnLoginP
     if (request->hasHeader("Cookie")) {
         const AsyncWebHeader *cookie = request->getHeader("Cookie");
         String c = cookie->value();
-        int idx = c.indexOf("BRUCESESSION=");
+        int idx = c.indexOf("EOR_SESSION=");
         if (idx != -1) {
-            int start = idx + 13;
+            int start = idx + 12;
             int end = c.indexOf(';', start);
             if (end == -1) end = c.length();
             String token = c.substring(start, end);
@@ -376,19 +376,19 @@ void serveWebUIFile(
     String customPath = "";
     // Avoid calling setupSdCard() on every HTTP request (prevents SPI re-init stalls)
     if (sdcardMounted) {
-        if (SD.exists("/EyeOfRaWebUI/" + filename)) {
+        if (SD.exists("/EyeOfRa/webui/" + filename)) {
+            fs = &SD;
+            customPath = "/EyeOfRa/webui/" + filename;
+        } else if (SD.exists("/EyeOfRaWebUI/" + filename)) {
             fs = &SD;
             customPath = "/EyeOfRaWebUI/" + filename;
-        } else if (SD.exists("/BruceWebUI/" + filename)) {
-            fs = &SD;
-            customPath = "/BruceWebUI/" + filename;
         }
+    } else if (LittleFS.exists("/EyeOfRa/webui/" + filename)) {
+        fs = &LittleFS;
+        customPath = "/EyeOfRa/webui/" + filename;
     } else if (LittleFS.exists("/EyeOfRaWebUI/" + filename)) {
         fs = &LittleFS;
         customPath = "/EyeOfRaWebUI/" + filename;
-    } else if (LittleFS.exists("/BruceWebUI/" + filename)) {
-        fs = &LittleFS;
-        customPath = "/BruceWebUI/" + filename;
     }
     if (fs) {
         response = request->beginResponse(*fs, customPath, contentType);
@@ -461,7 +461,7 @@ void configureWebServer() {
                 bruceConfig.addWebUISession(token);
                 AsyncWebServerResponse *response = request->beginResponse(302);
                 response->addHeader("Location", "/");
-                response->addHeader("Set-Cookie", "BRUCESESSION=" + token + "; Path=/; HttpOnly");
+                response->addHeader("Set-Cookie", "EOR_SESSION=" + token + "; Path=/; HttpOnly");
                 request->send(response);
                 return;
             }
@@ -476,9 +476,9 @@ void configureWebServer() {
         if (request->hasHeader("Cookie")) {
             const AsyncWebHeader *cookie = request->getHeader("Cookie");
             String c = cookie->value();
-            int idx = c.indexOf("BRUCESESSION=");
+            int idx = c.indexOf("EOR_SESSION=");
             if (idx != -1) {
-                int start = idx + 13;
+                int start = idx + 12;
                 int end = c.indexOf(';', start);
                 if (end == -1) end = c.length();
                 String token = c.substring(start, end);
@@ -487,7 +487,7 @@ void configureWebServer() {
         }
         AsyncWebServerResponse *response = request->beginResponse(302);
         response->addHeader("Location", "/?loggedout");
-        response->addHeader("Set-Cookie", "BRUCESESSION=0; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT");
+        response->addHeader("Set-Cookie", "EOR_SESSION=0; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT");
         request->send(response);
     });
 
@@ -505,7 +505,7 @@ void configureWebServer() {
     // System Info
     server->on("/systeminfo", HTTP_GET, [](AsyncWebServerRequest *request) {
         if (checkUserWebAuth(request)) {
-            char response_body[300];
+            char response_body[360];
             const uint64_t LittleFSTotalBytes = LittleFS.totalBytes();
             const uint64_t LittleFSUsedBytes = LittleFS.usedBytes();
             const uint64_t LittleFSFreeBytes =
@@ -513,24 +513,21 @@ void configureWebServer() {
             const uint64_t SDTotalBytes = sdcardMounted ? SD.totalBytes() : 0;
             const uint64_t SDUsedBytes = sdcardMounted ? SD.usedBytes() : 0;
             const uint64_t SDFreeBytes = SDTotalBytes > SDUsedBytes ? (SDTotalBytes - SDUsedBytes) : 0;
+            const String tagStr = bruceConfig.boardTag.isEmpty() ? String(DEVICE_NAME) : bruceConfig.boardTag;
             snprintf(
                 response_body,
                 sizeof(response_body),
-                "{\"%s\":\"%s\",\"SD\":{\"%s\":\"%s\",\"%s\":\"%s\",\"%s\":\"%s\"},"
-                "\"LittleFS\":{\"%s\":\"%s\",\"%s\":\"%s\",\"%s\":\"%s\"}}",
-                "BRUCE_VERSION",
+                "{\"EOR_VERSION\":\"%s\",\"BOARD_TAG\":\"%s\",\"FREE_HEAP_KB\":%lu,"
+                "\"SD\":{\"free\":\"%s\",\"used\":\"%s\",\"total\":\"%s\"},"
+                "\"LittleFS\":{\"free\":\"%s\",\"used\":\"%s\",\"total\":\"%s\"}}",
                 eye_of_ra::kVersion,
-                "free",
+                tagStr.c_str(),
+                static_cast<unsigned long>(ESP.getFreeHeap() / 1024),
                 humanReadableSize(SDFreeBytes).c_str(),
-                "used",
                 humanReadableSize(SDUsedBytes).c_str(),
-                "total",
                 humanReadableSize(SDTotalBytes).c_str(),
-                "free",
                 humanReadableSize(LittleFSFreeBytes).c_str(),
-                "used",
                 humanReadableSize(LittleFSUsedBytes).c_str(),
-                "total",
                 humanReadableSize(LittleFSTotalBytes).c_str()
             );
             request->send(200, "application/json", response_body);

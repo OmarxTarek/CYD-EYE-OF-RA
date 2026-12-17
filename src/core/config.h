@@ -18,9 +18,14 @@
 enum EvilPortalPasswordMode { FULL_PASSWORD = 0, FIRST_LAST_CHAR = 1, HIDE_PASSWORD = 2, SAVE_LENGTH = 3 };
 
 // How the main menu presents the modules:
-// CAROUSEL shows one big icon at a time, GRID = Design A (Command Quad),
-// SPLIT_DECK = Design B (Oracle Split-Deck)
-enum MainMenuStyle { MAIN_MENU_CAROUSEL = 0, MAIN_MENU_GRID = 1, MAIN_MENU_SPLIT_DECK = 2 };
+// CAROUSEL = 1 icon at a time, GRID = Design A (Command Quad),
+// SPLIT_DECK = Design B (Oracle Split-Deck), DOCK = Design C (Stealth Tactical Dock)
+enum MainMenuStyle {
+    MAIN_MENU_CAROUSEL = 0,
+    MAIN_MENU_GRID = 1,
+    MAIN_MENU_SPLIT_DECK = 2,
+    MAIN_MENU_DOCK = 3,
+};
 
 class BruceConfig : public BruceTheme {
 public:
@@ -44,11 +49,11 @@ public:
         bool allowGetCreds;
     };
 
-    const char *filepath = "/bruce.conf";
+    const char *filepath = "/eyeofra.conf";
 
     //  Settings
     int dimmerSet = 60;
-    int bright = 100;
+    int bright = 75;
     bool automaticTimeUpdateViaNTP = true;
     float tmz = 0;
     bool dst = false;
@@ -99,8 +104,10 @@ public:
     int devMode = 0;
 
     int colorInverted = DEFAULT_COLOR_INVERTED;
-    int mainMenuStyle = MAIN_MENU_GRID;
-    int eyeOfRaUiVersion = 2;
+    int mainMenuStyle = MAIN_MENU_DOCK;
+    int eyeOfRaUiVersion = 3;
+    bool stealthMode = false;
+    bool upgradedToPortraitV3 = false;
     String boardTag = "";
     int badUSBBLEKeyboardLayout = 0;
     uint16_t badUSBBLEKeyDelay = 50;
@@ -110,8 +117,7 @@ public:
 
     std::vector<QrCodeEntry> qrCodes = {
         {"EyeOfRa Repo", "https://github.com/OmarxTarek/CYD-EYE-OF-RA"},
-        {"EyeOfRa AP",   "WIFI:T:WPA;S:EyeOfRaLab;P:eyeofralab;;"},
-        {"AXIS Lab",     "EYE OF RA - AUTHORIZED LAB USE ONLY"}
+        {"EyeOfRa AP",   "WIFI:T:WPA;S:EyeOfRaLab;P:eyeofralab;;"}
     };
 
     /////////////////////////////////////////////////////////////////////////////////////

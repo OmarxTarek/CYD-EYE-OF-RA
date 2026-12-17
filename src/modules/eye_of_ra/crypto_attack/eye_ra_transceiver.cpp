@@ -154,6 +154,8 @@ bool EyeRaTransceiver::start(uint8_t channel) {
     _txCount = 0;
     _rxCount = 0;
     _hasLastPkt = false;
+    _hasReplayCache = false;
+    _blueGuard.reset();
     gLastSendStatusOk = true;
     _lastOtaSendOk = true;
     _running = true;
@@ -192,6 +194,16 @@ void EyeRaTransceiver::cycleSuite() {
     }
 }
 
+void EyeRaTransceiver::cycleRedProbeMode() {
+    switch (_redProbeMode) {
+        case RedProbeMode::OFF: _redProbeMode = RedProbeMode::TAMPER; break;
+        case RedProbeMode::TAMPER: _redProbeMode = RedProbeMode::REPLAY; break;
+        case RedProbeMode::REPLAY: _redProbeMode = RedProbeMode::DOWNGRADE; break;
+        case RedProbeMode::DOWNGRADE:
+        default: _redProbeMode = RedProbeMode::OFF; break;
+    }
+}
+
 bool EyeRaTransceiver::sendMessage(const char *message, size_t &outWireBytes) {
     outWireBytes = 0;
     if (!_running || message == nullptr || message[0] == '\0') { return false; }
@@ -205,31 +217,68 @@ bool EyeRaTransceiver::sendMessage(const char *message, size_t &outWireBytes) {
     std::unique_ptr<TxScratch> scratch(new (std::nothrow) TxScratch());
     if (!scratch) { return false; }
 
-    const uint16_t nextSeq = static_cast<uint16_t>(_txSeq + 1);
-    if (!encryptEyeRaMessage(
-            _suite, _nodeId, nextSeq, message, getActiveLabPsk(), scratch->frame, _tamperEnabled
-        )) {
-        return false;
-    }
+    size_t wireLen = 0;
+    uint16_t wireSeq = _txSeq;
+    CipherSuite txSuite = _suite;
+    RedProbeMode effectiveProbe = _redProbeMode;
 
-    const size_t wireLen =
-        serializeEyeRaFrame(scratch->frame, scratch->wireBuf, sizeof(scratch->wireBuf));
-    if (wireLen == 0) { return false; }
+    if (_redProbeMode == RedProbeMode::REPLAY && _hasReplayCache && _replayWireLen >= kEyeRaMinWireLen) {
+        // Re-transmit the exact cached authentic wire bytes (same msg_seq, nonce, ciphertext, tag)
+        // so Blue Team's Anti-Replay Sliding Window is tested against a genuine replay!
+        memcpy(scratch->wireBuf, _replayWire, _replayWireLen);
+        wireLen = _replayWireLen;
+        wireSeq = _replayWireSeq;
+        if (wireLen > 3 && isValidCipherSuite(scratch->wireBuf[3])) {
+            txSuite = static_cast<CipherSuite>(scratch->wireBuf[3]);
+        }
+    } else {
+        // Build a fresh 0x5241 frame (normal, 1-bit tamper, or cipher-downgrade probe)
+        const uint16_t nextSeq = static_cast<uint16_t>(_txSeq + 1);
+        const bool injectTamper = (_redProbeMode == RedProbeMode::TAMPER);
+        if (_redProbeMode == RedProbeMode::DOWNGRADE) {
+            txSuite = CipherSuite::PLAIN;
+        } else if (_redProbeMode == RedProbeMode::REPLAY) {
+            // First send when replay cache is empty: transmit a clean frame & cache it for next tap
+            effectiveProbe = RedProbeMode::OFF;
+        }
+
+        if (!encryptEyeRaMessage(
+                txSuite, _nodeId, nextSeq, message, getActiveLabPsk(), scratch->frame, injectTamper
+            )) {
+            return false;
+        }
+        if (_redProbeMode == RedProbeMode::DOWNGRADE) {
+            scratch->frame.header.flags |= kEyeRaFlagDowngrade;
+        }
+
+        wireLen = serializeEyeRaFrame(scratch->frame, scratch->wireBuf, sizeof(scratch->wireBuf));
+        if (wireLen == 0) { return false; }
+        _txSeq = nextSeq;
+        wireSeq = nextSeq;
+
+        // Cache clean authenticated/normal frames so RED:RPLY can replay them verbatim
+        if (!injectTamper && _redProbeMode != RedProbeMode::DOWNGRADE) {
+            memcpy(_replayWire, scratch->wireBuf, wireLen);
+            _replayWireLen = static_cast<uint16_t>(wireLen);
+            _replayWireSeq = nextSeq;
+            _hasReplayCache = true;
+        }
+    }
 
     const esp_err_t err = esp_now_send(kBroadcastMac, scratch->wireBuf, wireLen);
     const bool otaQueued = (err == ESP_OK);
     _lastOtaSendOk = otaQueued && gLastSendStatusOk;
 
-    _txSeq = nextSeq;
     ++_txCount;
     outWireBytes = wireLen;
+    recordArenaTx(effectiveProbe);
 
     Serial.printf(
-        "[EyeOfRa][TX] seq=%u node=CYD#%u suite=%s tamper=%d len=%u ota=%s msg=\"%s\"\n",
-        _txSeq,
+        "[EyeOfRa][TX] seq=%u node=CYD#%u suite=%s red=%s len=%u ota=%s msg=\"%s\"\n",
+        wireSeq,
         _nodeId,
-        cipherSuiteToName(_suite),
-        _tamperEnabled ? 1 : 0,
+        cipherSuiteToName(txSuite),
+        redProbeShortLabel(effectiveProbe),
         static_cast<unsigned>(wireLen),
         otaQueued ? "OK" : "ERR",
         message
@@ -257,7 +306,7 @@ bool EyeRaTransceiver::pollReceive(EyeRaCaptureRecord &outRecord, bool &outIsSel
     outIsSelfLoopback = false;
     if (!_running || gRxQueue == nullptr) { return false; }
 
-    // Dequeue directly into member storage to avoid putting a 212 B packet struct on loopTask stack.
+    // Dequeue directly into member storage to avoid putting a 250 B packet struct on loopTask stack.
     if (xQueueReceive(gRxQueue, &_lastRawPkt, 0) != pdTRUE) { return false; }
 
     _hasLastPkt = true;
@@ -277,15 +326,29 @@ bool EyeRaTransceiver::pollReceive(EyeRaCaptureRecord &outRecord, bool &outIsSel
         outRecord
     );
 
+    // Enforce Blue-Team Anti-Replay Sliding Window & Strict Cipher Policy on live RX
+    (void)_blueGuard.enforce(outRecord, true);
+    recordArenaRx(outRecord.status);
+
+    // Also cache valid OTA frames from peer CYDs so RED:RPLY can replay captured peer packets!
+    if (!outIsSelfLoopback && isAuthenticatedDecryptOk(outRecord.status) &&
+        _lastRawPkt.wire_len >= kEyeRaMinWireLen && _lastRawPkt.wire_len <= kEyeRaMaxWireLen) {
+        memcpy(_replayWire, _lastRawPkt.wire_bytes, _lastRawPkt.wire_len);
+        _replayWireLen = _lastRawPkt.wire_len;
+        _replayWireSeq = outRecord.msg_seq;
+        _hasReplayCache = true;
+    }
+
     ++_rxCount;
 
     Serial.printf(
-        "[EyeOfRa][RX] seq=%u from=CYD#%u (%s%s) suite=%s status=%s text=\"%s\"\n",
+        "[EyeOfRa][RX] seq=%u from=CYD#%u (%s%s) suite=%s blue=%s status=%s text=\"%s\"\n",
         outRecord.msg_seq,
         outRecord.sender_id,
         outRecord.sender_mac_str,
         outIsSelfLoopback ? " SELF" : "",
         cipherSuiteToName(outRecord.suite),
+        blueDefenseShortLabel(_blueGuard.mode()),
         decryptStatusToLabel(outRecord.status),
         outRecord.decrypted_text
     );
@@ -308,6 +371,14 @@ bool EyeRaTransceiver::redecodeLastReceived(EyeRaCaptureRecord &outRecord) const
         _lastRawPkt.channel,
         outRecord
     );
+    // Apply strict downgrade check on re-decode without re-triggering anti-replay on the same packet
+    if (_blueGuard.strictPolicyEnabled() && !isStrongCryptoSuite(outRecord.suite) &&
+        (outRecord.status == FrameDecryptStatus::OK_PLAIN ||
+         outRecord.status == FrameDecryptStatus::OK_WEAK_XOR)) {
+        outRecord.status = FrameDecryptStatus::DOWNGRADE_BLOCKED;
+        outRecord.tag_valid = false;
+        outRecord.decrypted_text[0] = '\0';
+    }
     return true;
 }
 

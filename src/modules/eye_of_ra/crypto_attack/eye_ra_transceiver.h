@@ -2,6 +2,7 @@
 
 #include "eye_ra_crypto.h"
 #include "eye_ra_protocol.h"
+#include "red_blue_arena.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -36,9 +37,17 @@ public:
     void setRxKeyEnabled(bool en) { _rxKeyEnabled = en; }
     void toggleRxKey() { _rxKeyEnabled = !_rxKeyEnabled; }
 
-    bool tamperEnabled() const { return _tamperEnabled; }
-    void setTamperEnabled(bool en) { _tamperEnabled = en; }
-    void toggleTamper() { _tamperEnabled = !_tamperEnabled; }
+    bool tamperEnabled() const { return _redProbeMode == RedProbeMode::TAMPER; }
+    void setTamperEnabled(bool en) { _redProbeMode = en ? RedProbeMode::TAMPER : RedProbeMode::OFF; }
+    void toggleTamper() { cycleRedProbeMode(); }
+
+    RedProbeMode redProbeMode() const { return _redProbeMode; }
+    void setRedProbeMode(RedProbeMode m) { _redProbeMode = m; }
+    void cycleRedProbeMode();
+
+    BlueDefenseMode blueDefenseMode() const { return _blueGuard.mode(); }
+    void cycleBlueDefenseMode() { _blueGuard.cycleMode(); }
+    void resetBlueGuard() { _blueGuard.reset(); }
 
     // When true, transmitted frames are sent over-the-air via ESP-NOW AND routed into this CYD's
     // own RX pipeline so a single CYD can act as Sender + Receiver simultaneously.
@@ -69,7 +78,8 @@ private:
     uint8_t _channel = kEyeRaDefaultChannel;
     CipherSuite _suite = CipherSuite::AES_256_GCM;
     bool _rxKeyEnabled = true;
-    bool _tamperEnabled = false;
+    RedProbeMode _redProbeMode = RedProbeMode::OFF;
+    BlueTeamGuard _blueGuard;
     bool _selfLoopbackEnabled = true;
 
     uint16_t _txSeq = 0;
@@ -83,6 +93,12 @@ private:
 
     bool _hasLastPkt = false;
     EyeRaQueuedPacket _lastRawPkt = {};
+
+    // Cached clean wire frame for Red-Team Replay Attack simulation (0x5241 only)
+    bool _hasReplayCache = false;
+    uint16_t _replayWireLen = 0;
+    uint16_t _replayWireSeq = 0;
+    uint8_t _replayWire[kEyeRaMaxWireLen] = {};
 };
 
 } // namespace eye_of_ra

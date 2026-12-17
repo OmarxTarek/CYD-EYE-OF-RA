@@ -58,8 +58,8 @@ void WifiMenu::optionsMenu() {
         menuOptions.reserve(18);
         menuOptions.push_back({"3-CYD Crypto Link", eye_of_ra::runCryptoLinkMenu});
         menuOptions.push_back({"Wi-Fi Security Audit", eye_of_ra::runWifiSurveyLab});
-        menuOptions.push_back({"Ra Watchdog", eye_of_ra::runRaWatchdog});
-        menuOptions.push_back({"Ra Shield IDS", eye_of_ra::runRaShieldIds});
+        menuOptions.push_back({"AP Baseline Monitor", eye_of_ra::runRaWatchdog});
+        menuOptions.push_back({"802.11 Deauth IDS", eye_of_ra::runRaShieldIds});
 #if !defined(EYE_OF_RA_LEAN_MENU)
         menuOptions.push_back({"Passive AP Survey", passiveAPSurvey});
 #endif
@@ -120,9 +120,9 @@ void WifiMenu::optionsMenu() {
         menuOptions.push_back({"Responder", responder});
 #endif
 #if defined(EYE_OF_RA_LEAN_MENU)
-        menuOptions.push_back({"RaGotchi", brucegotchi_start});
+        menuOptions.push_back({"Idle Telemetry", brucegotchi_start});
 #else
-        menuOptions.push_back({"Brucegotchi", brucegotchi_start});
+        menuOptions.push_back({"Idle Telemetry", brucegotchi_start});
 #endif
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
         menuOptions.push_back({"WiFite", wifite_menu});

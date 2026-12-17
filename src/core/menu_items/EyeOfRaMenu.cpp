@@ -6,6 +6,7 @@
 #include "core/settings.h"
 #include "core/utils.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
+#include "modules/eye_of_ra/stealth_mode.h"
 #include "modules/eye_of_ra/ui/lab_notice.h"
 #include "modules/eye_of_ra/ui/logo_bits.h"
 #include "modules/others/qrcode_menu.h"
@@ -14,7 +15,9 @@
 void EyeOfRaMenu::optionsMenu() {
     returnToMenu = false;
     while (!returnToMenu) {
+        String stealthLbl = bruceConfig.stealthMode ? "Stealth Mode [ON]" : "Stealth Mode [OFF]";
         std::vector<Option> menuOptions = {
+            {stealthLbl.c_str(),  eye_of_ra::runStealthModeMenu               },
             {"Edit UI & Display", [this]() { editUiDisplayMenu(); }           },
             {"Device Config",     []() { ConfigMenu().optionsMenu(); }        },
             {"QRCodes",           qrcode_menu                                 },
@@ -59,9 +62,12 @@ void EyeOfRaMenu::editUiDisplayMenu() {
 
     while (true) {
         std::vector<Option> uiOpts = {
-            {"Menu Design (A / B)",
+            {"Menu Design (A/B/C)",
              []() {
                  std::vector<Option> designOpts = {
+                     {"Design C: Stealth Dock",
+                      []() { bruceConfig.setMainMenuStyle(MAIN_MENU_DOCK); },
+                      bruceConfig.mainMenuStyle == MAIN_MENU_DOCK},
                      {"Design A: Command Quad",
                       []() { bruceConfig.setMainMenuStyle(MAIN_MENU_GRID); },
                       bruceConfig.mainMenuStyle == MAIN_MENU_GRID},
@@ -91,15 +97,15 @@ void EyeOfRaMenu::editUiDisplayMenu() {
             {"Orientation",
              [&]() {
                  const int curRot = bruceConfigPins.rotation;
-                 const int horizDefault = ROTATION;
-                 const int horizFlip = (ROTATION > 1) ? (ROTATION - 2) : (ROTATION + 2);
-                 const int vertDefault = (ROTATION > 0) ? (ROTATION - 1) : 3;
-                 const int vertFlip = (ROTATION == 3) ? 0 : (ROTATION + 1);
+                 const int vertDefault = 2;
+                 const int vertFlip = 0;
+                 const int horizDefault = 3;
+                 const int horizFlip = 1;
                  std::vector<Option> oriOpts = {
-                     {"Horizontal (Default)", [&]() { applyOrientation(horizDefault); }, curRot == horizDefault},
-                     {"Horizontal (Flipped)", [&]() { applyOrientation(horizFlip); },    curRot == horizFlip   },
-                     {"Vertical (Portrait)",  [&]() { applyOrientation(vertDefault); },  curRot == vertDefault },
+                     {"Vertical (Default)",   [&]() { applyOrientation(vertDefault); },  curRot == vertDefault },
                      {"Vertical (Flipped)",   [&]() { applyOrientation(vertFlip); },     curRot == vertFlip    },
+                     {"Horizontal (Land)",    [&]() { applyOrientation(horizDefault); }, curRot == horizDefault},
+                     {"Horizontal (Flipped)", [&]() { applyOrientation(horizFlip); },    curRot == horizFlip   },
                      {"Back",                 []() {}},
                  };
                  loopOptions(oriOpts, MENU_TYPE_SUBMENU, "Orientation");

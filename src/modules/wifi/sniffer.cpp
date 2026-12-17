@@ -86,8 +86,8 @@ SemaphoreHandle_t beaconMutex = nullptr;
 StaticSemaphore_t beaconMutexBuffer;
 std::set<BeaconList> registeredBeacons;
 std::set<String> SavedHS; // Saves the MAC of beacon HS detected in the session
-String filename = "/BrucePCAP/" + (String)FILENAME + ".pcap";
-String deauthFilename = "/BrucePCAP/deauth_0.pcap";
+String filename = "/EyeOfRa/pcap/" + (String)FILENAME + ".pcap";
+String deauthFilename = "/EyeOfRa/pcap/deauth_0.pcap";
 int deauthFileIndex = 0;
 int rawFileIndex = 0;
 std::map<uint64_t, String> beaconSsidCache;
@@ -382,8 +382,9 @@ void saveHandshake(const wifi_promiscuous_pkt_t *packet, bool beacon, FS &Fs, co
         if (!tracker.msg3 || tracker.msg4) { return; }
         tracker.msg4 = true;
 
-        if (!Fs.exists("/BrucePCAP")) { Fs.mkdir("/BrucePCAP"); }
-        if (!Fs.exists("/BrucePCAP/handshakes")) { Fs.mkdir("/BrucePCAP/handshakes"); }
+        if (!Fs.exists("/EyeOfRa")) { Fs.mkdir("/EyeOfRa"); }
+        if (!Fs.exists("/EyeOfRa/pcap")) { Fs.mkdir("/EyeOfRa/pcap"); }
+        if (!Fs.exists("/EyeOfRa/pcap/handshakes")) { Fs.mkdir("/EyeOfRa/pcap/handshakes"); }
 
         registerHandshakeRecord(filePath);
 
@@ -481,7 +482,7 @@ static bool handshakeFileExists(const String &path) { return handshakeRecordExis
 static String buildHandshakePath(const uint8_t *mac, const char *ssid) {
     // Always prefix with the MAC (unique per AP), then append the SSID when
     // it's known: HS_{MAC}_{SSID}.pcap, or HS_{MAC}.pcap when unresolved.
-    String path = "/BrucePCAP/handshakes/HS_";
+    String path = "/EyeOfRa/pcap/handshakes/HS_";
     path += macToHex(mac);
     if (ssid && ssid[0] != '\0') {
         path += '_';
@@ -741,17 +742,18 @@ static void unlockFileMutex() {
 }
 
 static void ensureDirectories(FS &Fs) {
-    if (!Fs.exists("/BrucePCAP")) { Fs.mkdir("/BrucePCAP"); }
-    if (!Fs.exists("/BrucePCAP/handshakes")) { Fs.mkdir("/BrucePCAP/handshakes"); }
+    if (!Fs.exists("/EyeOfRa")) { Fs.mkdir("/EyeOfRa"); }
+    if (!Fs.exists("/EyeOfRa/pcap")) { Fs.mkdir("/EyeOfRa/pcap"); }
+    if (!Fs.exists("/EyeOfRa/pcap/handshakes")) { Fs.mkdir("/EyeOfRa/pcap/handshakes"); }
 }
 
 static void openDeauthFile(FS &Fs) {
     ensureDirectories(Fs);
     closeDeauthFile();
-    deauthFilename = "/BrucePCAP/deauth_" + String(deauthFileIndex) + ".pcap";
+    deauthFilename = "/EyeOfRa/pcap/deauth_" + String(deauthFileIndex) + ".pcap";
     while (Fs.exists(deauthFilename)) {
         deauthFileIndex++;
-        deauthFilename = "/BrucePCAP/deauth_" + String(deauthFileIndex) + ".pcap";
+        deauthFilename = "/EyeOfRa/pcap/deauth_" + String(deauthFileIndex) + ".pcap";
     }
     if (lockFileMutex(pdMS_TO_TICKS(200))) {
         _deauth_file = Fs.open(deauthFilename, FILE_WRITE);
@@ -1044,10 +1046,10 @@ void event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, voi
 void openFile(FS &Fs) {
     ensureDirectories(Fs);
     closeRawFile();
-    filename = "/BrucePCAP/" + (String)FILENAME + String(rawFileIndex) + ".pcap";
+    filename = "/EyeOfRa/pcap/" + (String)FILENAME + String(rawFileIndex) + ".pcap";
     while (Fs.exists(filename)) {
         rawFileIndex++;
-        filename = "/BrucePCAP/" + (String)FILENAME + String(rawFileIndex) + ".pcap";
+        filename = "/EyeOfRa/pcap/" + (String)FILENAME + String(rawFileIndex) + ".pcap";
     }
     if (lockFileMutex(pdMS_TO_TICKS(200))) {
         _pcap_file = Fs.open(filename, FILE_WRITE);

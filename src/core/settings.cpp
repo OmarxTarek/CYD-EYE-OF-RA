@@ -1891,7 +1891,7 @@ void enableBLEAPI() {
     // looks like it does nothing and gets pressed repeatedly (which cycles the
     // BLE stack setup/teardown and can corrupt the GATT table).
     if (ble_api_enabled) {
-        displayInfo("BLE API ON > Advertising as 'Bruce'", true);
+        displayInfo("BLE API ON > Advertising as 'EyeOfRa'", true);
     } else {
         displayInfo("BLE API OFF", true);
     }
@@ -2086,7 +2086,7 @@ void calibrateTouch() {
     tft.setTextSize(FP);
     const int16_t lineHeight = LH;
     int16_t y = (_h - lineHeight * 4) / 2;
-    drawCenteredLine("Bruce Touch Calibration", y);
+    drawCenteredLine("Eye of Ra Touch Calibration", y);
     y += lineHeight;
     drawCenteredLine("---------------------------", y);
     y += lineHeight;

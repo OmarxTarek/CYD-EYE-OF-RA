@@ -533,7 +533,7 @@ void runRaWatchdog() {
         tft.fillRect(innerX, hdrY, innerW, 16, hdrBg);
         tft.setTextSize(FP);
         tft.setTextColor(pri, hdrBg);
-        tft.drawString("// RA WATCHDOG (0 TX)", innerX + 4, hdrY + 4, 1);
+        tft.drawString("// AP BASELINE (0 TX)", innerX + 4, hdrY + 4, 1);
         tft.drawRightString("CH " + String(snap.currentCh), innerX + innerW - 4, hdrY + 4, 1);
 
         // Trusted AP Baseline card
@@ -685,7 +685,7 @@ void runBleSentinel() {
 
     cleanlyStopWebUiForWiFiFeature();
     if (!radioHasMemForBle()) {
-        displayError("Low RAM for BLE Sentinel", true);
+        displayError("Low RAM for BLE Audit", true);
         return;
     }
 
@@ -724,7 +724,7 @@ void runBleSentinel() {
     uint16_t scanPass = 0;
 
     auto runPassivePass = [&]() {
-        displayInfo("BLE Sentinel passive scan...", false);
+        displayInfo("BLE Tracker passive scan...", false);
         if (!NimBLEDevice::isInitialized()) { NimBLEDevice::init(""); }
         NimBLEScan *scan = NimBLEDevice::getScan();
         if (!scan) return;
@@ -798,7 +798,7 @@ void runBleSentinel() {
         tft.fillRect(innerX, hdrY, innerW, 16, hdrBg);
         tft.setTextSize(FP);
         tft.setTextColor(pri, hdrBg);
-        tft.drawString("// BLE SENTINEL (0 TX)", innerX + 4, hdrY + 4, 1);
+        tft.drawString("// BLE TRACKER AUDIT", innerX + 4, hdrY + 4, 1);
         tft.drawRightString("PASS #" + String(scanPass), innerX + innerW - 4, hdrY + 4, 1);
 
         int persistCount = 0;
@@ -950,7 +950,7 @@ void runRaShieldIds() {
         tft.fillRect(innerX, hdrY, innerW, 16, hdrBg);
         tft.setTextSize(FP);
         tft.setTextColor(pri, hdrBg);
-        tft.drawString("// RA SHIELD [2.4G IDS]", innerX + 4, hdrY + 4, 1);
+        tft.drawString("// 802.11 DEAUTH IDS", innerX + 4, hdrY + 4, 1);
         tft.drawRightString(
             (st->holdChannel ? "LOCK CH " : "SWEEP CH ") + String(st->currentCh),
             innerX + innerW - 4,

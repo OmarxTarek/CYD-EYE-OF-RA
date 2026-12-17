@@ -44,19 +44,25 @@ void drawLabGateButtons(int selectedIdx, int btnX, int btnW, int acceptY, int ca
     const uint16_t pri = bruceConfig.priColor;
     const uint16_t sec = bruceConfig.secColor;
     const uint16_t bg = bruceConfig.bgColor;
+    const uint16_t selBg = scaleColor565(pri, 1, 7);
+    const uint16_t idleBg = scaleColor565(pri, 1, 20);
+    const uint16_t idleEdge = scaleColor565(pri, 1, 5);
+    const uint16_t escCol = 0xE328;
 
-    // Accept button (index 0)
+    // Accept button (index 0) — stealth smoked highlight (no blinding solid yellow flood)
     if (selectedIdx == 0) {
-        tft.fillRoundRect(btnX, acceptY, btnW, btnH, 3, pri);
-        tft.setTextColor(bg, pri);
+        tft.fillRoundRect(btnX, acceptY, btnW, btnH, 4, selBg);
+        tft.fillRect(btnX + 1, acceptY + 3, 3, btnH - 6, pri);
+        tft.drawRoundRect(btnX, acceptY, btnW, btnH, 4, pri);
+        tft.setTextColor(TFT_WHITE, selBg);
     } else {
-        tft.fillRoundRect(btnX, acceptY, btnW, btnH, 3, bg);
-        tft.drawRoundRect(btnX, acceptY, btnW, btnH, 3, sec);
-        tft.setTextColor(pri, bg);
+        tft.fillRoundRect(btnX, acceptY, btnW, btnH, 4, idleBg);
+        tft.drawRoundRect(btnX, acceptY, btnW, btnH, 4, idleEdge);
+        tft.setTextColor(sec, idleBg);
     }
     tft.setTextSize(FP);
     tft.drawCentreString(
-        selectedIdx == 0 ? "> I UNDERSTAND (LAB ONLY)" : "I UNDERSTAND (LAB ONLY)",
+        selectedIdx == 0 ? "> ACCEPT (LAB ONLY)" : "ACCEPT (LAB ONLY)",
         btnX + btnW / 2,
         acceptY + (btnH - 8) / 2,
         1
@@ -64,12 +70,14 @@ void drawLabGateButtons(int selectedIdx, int btnX, int btnW, int acceptY, int ca
 
     // Cancel button (index 1)
     if (selectedIdx == 1) {
-        tft.fillRoundRect(btnX, cancelY, btnW, btnH, 3, pri);
-        tft.setTextColor(bg, pri);
+        tft.fillRoundRect(btnX, cancelY, btnW, btnH, 4, 0x2041);
+        tft.fillRect(btnX + 1, cancelY + 3, 3, btnH - 6, escCol);
+        tft.drawRoundRect(btnX, cancelY, btnW, btnH, 4, escCol);
+        tft.setTextColor(escCol, 0x2041);
     } else {
-        tft.fillRoundRect(btnX, cancelY, btnW, btnH, 3, bg);
-        tft.drawRoundRect(btnX, cancelY, btnW, btnH, 3, sec);
-        tft.setTextColor(sec, bg);
+        tft.fillRoundRect(btnX, cancelY, btnW, btnH, 4, idleBg);
+        tft.drawRoundRect(btnX, cancelY, btnW, btnH, 4, idleEdge);
+        tft.setTextColor(sec, idleBg);
     }
     tft.drawCentreString(
         selectedIdx == 1 ? "> CANCEL" : "CANCEL",
@@ -84,33 +92,46 @@ void drawLabGateButtons(int selectedIdx, int btnX, int btnW, int acceptY, int ca
 bool showAuthorizedLabNotice() {
     const uint16_t pri = bruceConfig.priColor;
     const uint16_t bg = bruceConfig.bgColor;
+    const uint16_t warnAccent = 0xEB60; // Muted amber
+    const uint16_t warnBg = scaleColor565(warnAccent, 1, 10);
+    const uint16_t cardBg = scaleColor565(pri, 1, 20);
+    const uint16_t cardEdge = scaleColor565(pri, 1, 5);
 
     drawMainBorder(true);
 #if defined(HAS_TOUCH)
     TouchFooter();
 #endif
 
+    const bool portrait = (tftHeight > tftWidth);
     const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 6;
     const int innerW = tftWidth - 2 * innerX;
-    const int bannerY = STATUS_BAR_HEIGHT + 6;
+    const int bannerY = STATUS_BAR_HEIGHT + (portrait ? 12 : 4);
 
-    // Solid yellow warning header bar
-    tft.fillRect(innerX, bannerY, innerW, 20, pri);
+    // Stealth smoked amber warning header bar
+    tft.fillRoundRect(innerX, bannerY, innerW, 22, 4, warnBg);
+    tft.fillRect(innerX + 1, bannerY + 2, 3, 18, warnAccent);
+    tft.drawRoundRect(innerX, bannerY, innerW, 22, 4, warnAccent);
     tft.setTextSize(FP);
-    tft.setTextColor(bg, pri);
-    tft.drawCentreString("! AUTHORIZED LAB USE ONLY !", tftWidth / 2, bannerY + 6, 1);
+    tft.setTextColor(warnAccent, warnBg);
+    tft.drawCentreString("! AUTHORIZED LAB USE ONLY !", tftWidth / 2, bannerY + 7, 1);
 
-    // 3-line lab consent body
-    tft.setTextColor(softTint565(pri), bg);
-    tft.drawCentreString("Use Eye of Ra strictly against", tftWidth / 2, bannerY + 30, 1);
-    tft.drawCentreString("owned or explicitly permitted", tftWidth / 2, bannerY + 42, 1);
-    tft.drawCentreString("lab networks and test devices.", tftWidth / 2, bannerY + 54, 1);
+    // Framed lab notice body card
+    const int bodyY = bannerY + 28;
+    const int bodyH = portrait ? 68 : 48;
+    tft.fillRoundRect(innerX, bodyY, innerW, bodyH, 4, cardBg);
+    tft.drawRoundRect(innerX, bodyY, innerW, bodyH, 4, cardEdge);
+    tft.setTextColor(TFT_WHITE, cardBg);
+    const int lineStep = portrait ? 16 : 12;
+    const int lineStartY = bodyY + (bodyH - lineStep * 3) / 2 + 2;
+    tft.drawCentreString("Use Eye of Ra strictly against", tftWidth / 2, lineStartY, 1);
+    tft.drawCentreString("owned or explicitly permitted", tftWidth / 2, lineStartY + lineStep, 1);
+    tft.drawCentreString("lab networks and test devices.", tftWidth / 2, lineStartY + lineStep * 2, 1);
 
-    const int btnX = innerX + 10;
-    const int btnW = innerW - 20;
-    const int btnH = 26;
-    const int acceptY = bannerY + 72;
-    const int cancelY = acceptY + btnH + 8;
+    const int btnX = innerX + 6;
+    const int btnW = innerW - 12;
+    const int btnH = portrait ? 32 : 24;
+    const int acceptY = bodyY + bodyH + (portrait ? 16 : 8);
+    const int cancelY = acceptY + btnH + (portrait ? 10 : 6);
 
     int selected = 0;
     drawLabGateButtons(selected, btnX, btnW, acceptY, cancelY, btnH);
@@ -169,52 +190,137 @@ void showTelemetryScreen(
     const uint16_t pri = bruceConfig.priColor;
     const uint16_t sec = bruceConfig.secColor;
     const uint16_t bg = bruceConfig.bgColor;
+    const bool portrait = (tftHeight > tftWidth);
 
     drawMainBorder(true);
 #if defined(HAS_TOUCH)
     TouchFooter();
 #endif
 
-    const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 6;
+    const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 5;
     const int innerW = tftWidth - 2 * innerX;
-    const int headerY = STATUS_BAR_HEIGHT + 4;
+    const int headerY = STATUS_BAR_HEIGHT - 1;
+    const int headerH = 19;
 
-    // Header strip (tinted dynamically to match active UI color preset)
-    const uint16_t hdrBg = scaleColor565(pri, 1, 8);
-    const uint16_t softCol = softTint565(pri);
-    tft.fillRect(innerX, headerY, innerW, 18, hdrBg);
+    const uint16_t hdrBg = scaleColor565(pri, 1, 14);
+    const uint16_t hdrLine = scaleColor565(pri, 1, 3);
+    const uint16_t rowAltBg = scaleColor565(pri, 1, 22);
+    const uint16_t rowDivider = scaleColor565(pri, 1, 8);
+    const uint16_t keyPillBg = scaleColor565(pri, 1, 12);
+
+    // 1. Stealth Tactical Section Header
+    tft.fillRect(innerX, headerY, innerW, headerH, hdrBg);
+    tft.fillRect(innerX, headerY + 2, 3, headerH - 4, pri);
+    tft.drawFastHLine(innerX, headerY + headerH - 1, innerW, hdrLine);
+
+    String hdrClip = headerTitle;
+    const int maxHdrChars = (innerW - 14) / LW;
+    if (maxHdrChars > 4 && static_cast<int>(hdrClip.length()) > maxHdrChars) {
+        hdrClip = hdrClip.substring(0, maxHdrChars - 2) + "..";
+    }
     tft.setTextSize(FP);
     tft.setTextColor(pri, hdrBg);
-    tft.drawCentreString(headerTitle, tftWidth / 2, headerY + 5, 1);
+    tft.drawString(hdrClip, innerX + 8, headerY + 6, 1);
 
-    // Key-value rows (adaptive spacing so 6 rows fit cleanly in both Landscape 320x240 and Portrait 240x320)
-    const int rowStep = (tftHeight < 260) ? 16 : 18;
-    int rowY = headerY + ((tftHeight < 260) ? 24 : 28);
-    const int valX = innerX + 46;
-    const int maxValChars = (innerW - 50) / LW;
-    const int badgeH = 34;
-    const int badgeY = tftHeight - badgeH - BORDER_OFFSET_FROM_SCREEN_EDGE - 4;
-    for (size_t i = 0; i < rows.size() && (rowY + 10) < badgeY; ++i) {
-        tft.setTextColor(sec, bg);
-        tft.setCursor(innerX + 4, rowY);
-        tft.print(rows[i].first);
-
-        String val = rows[i].second;
-        if ((int)val.length() > maxValChars && maxValChars > 3) {
-            val = val.substring(0, maxValChars - 2) + "..";
-        }
-        tft.setTextColor(i % 2 == 0 ? softCol : pri, bg);
-        tft.setCursor(valX, rowY);
-        tft.print(val);
-        rowY += rowStep;
+    // 2. Semantic Stealth Bottom Status Badge (classified by badge text)
+    String upperBadge = badgeTitle;
+    upperBadge.toUpperCase();
+    uint16_t badgeAccent = pri;
+    if (upperBadge.indexOf("FAIL") >= 0 || upperBadge.indexOf("CRITICAL") >= 0 ||
+        upperBadge.indexOf("INVALID") >= 0 || upperBadge.indexOf("ROGUE") >= 0 ||
+        upperBadge.indexOf("EVIL") >= 0 || upperBadge.indexOf("HIGH") >= 0) {
+        badgeAccent = 0xE186; // Muted alert red
+    } else if (upperBadge.indexOf("WARN") >= 0 || upperBadge.indexOf("NO AP") >= 0 ||
+               upperBadge.indexOf("INSERT") >= 0 || upperBadge.indexOf("LOCK") >= 0 ||
+               upperBadge.indexOf("ACTION") >= 0) {
+        badgeAccent = 0xEB60; // Muted amber
+    } else if (upperBadge.indexOf("PASS") >= 0 || upperBadge.indexOf("READY") >= 0 ||
+               upperBadge.indexOf("STRONG") >= 0 || upperBadge.indexOf("HEALTHY") >= 0 ||
+               upperBadge.indexOf("GOOD") >= 0 || upperBadge.indexOf("OK") >= 0) {
+        badgeAccent = 0x0660; // Muted emerald
     }
 
-    // Framed bottom status badge
-    tft.drawRoundRect(innerX + 4, badgeY, innerW - 8, badgeH, 3, pri);
-    tft.setTextColor(pri, bg);
-    tft.drawCentreString(badgeTitle, tftWidth / 2, badgeY + 7, 1);
-    tft.setTextColor(sec, bg);
-    tft.drawCentreString(badgeSub, tftWidth / 2, badgeY + 20, 1);
+    const int badgeH = portrait ? 36 : 32;
+    const int badgeY = tftHeight - badgeH - BORDER_OFFSET_FROM_SCREEN_EDGE - 3;
+
+    // 3. Structured Stealth Telemetry Rows (portrait-smart auto-wrap & zebra shading)
+    const int tableTop = headerY + headerH + 4;
+    const int tableH = badgeY - tableTop - 4;
+    tft.drawRoundRect(innerX, tableTop, innerW, tableH, 4, rowDivider);
+
+    const int rowCount = static_cast<int>(rows.size());
+    const int baseRowH = (rowCount > 0) ? (tableH / rowCount) : 20;
+    const int minRowH = portrait ? 20 : 15;
+    const int maxRowH = portrait ? 34 : 22;
+    const int rowH = (baseRowH < minRowH) ? minRowH : ((baseRowH > maxRowH) ? maxRowH : baseRowH);
+
+    const int keyColW = 38;
+    const int valX = innerX + keyColW + 6;
+    const int valMaxChars = (innerW - keyColW - 10) / LW;
+
+    int curY = tableTop + 1;
+    for (int i = 0; i < rowCount && (curY + 12) <= (tableTop + tableH - 1); ++i) {
+        const int drawH = min(rowH, (tableTop + tableH - 1) - curY);
+        const uint16_t rBg = (i % 2 == 0) ? bg : rowAltBg;
+        tft.fillRect(innerX + 1, curY, innerW - 2, drawH, rBg);
+        if (i > 0) {
+            tft.drawFastHLine(innerX + 2, curY, innerW - 4, rowDivider);
+        }
+
+        // Left key badge
+        String keyStr = rows[i].first;
+        keyStr.trim();
+        if (keyStr.endsWith(":")) keyStr.remove(keyStr.length() - 1);
+        keyStr.trim();
+        if (keyStr.length() > 5) keyStr = keyStr.substring(0, 5);
+        const int pillH = min(13, drawH - 2);
+        const int pillY = curY + (drawH - pillH) / 2;
+        tft.fillRoundRect(innerX + 4, pillY, keyColW - 4, pillH, 2, keyPillBg);
+        tft.setTextSize(FP);
+        tft.setTextColor(sec, keyPillBg);
+        tft.drawCentreString(keyStr, innerX + 4 + (keyColW - 4) / 2, pillY + (pillH - 8) / 2, 1);
+
+        // Right value (2-line wrap in Portrait when tall enough & value exceeds 1 line)
+        String val = rows[i].second;
+        tft.setTextColor(i % 2 == 0 ? TFT_WHITE : softTint565(pri), rBg);
+        if (drawH >= 24 && static_cast<int>(val.length()) > valMaxChars && valMaxChars > 4) {
+            String line1 = val.substring(0, valMaxChars);
+            String line2 = val.substring(valMaxChars);
+            if (static_cast<int>(line2.length()) > valMaxChars) {
+                line2 = line2.substring(0, valMaxChars - 2) + "..";
+            }
+            const int l1Y = curY + (drawH - 18) / 2;
+            tft.drawString(line1, valX, l1Y, 1);
+            tft.drawString(line2, valX, l1Y + 10, 1);
+        } else {
+            if (static_cast<int>(val.length()) > valMaxChars && valMaxChars > 3) {
+                val = val.substring(0, valMaxChars - 2) + "..";
+            }
+            tft.drawString(val, valX, curY + (drawH - 8) / 2, 1);
+        }
+        curY += drawH;
+    }
+
+    // Draw Stealth Semantic Bottom Status Badge
+    const uint16_t badgeFill = scaleColor565(badgeAccent, 1, 10);
+    tft.fillRoundRect(innerX, badgeY, innerW, badgeH, 4, badgeFill);
+    tft.fillRect(innerX + 1, badgeY + 2, 3, badgeH - 4, badgeAccent);
+    tft.drawRoundRect(innerX, badgeY, innerW, badgeH, 4, badgeAccent);
+
+    const int maxBadgeChars = (innerW - 14) / LW;
+    String bTitle = badgeTitle;
+    if (maxBadgeChars > 3 && static_cast<int>(bTitle.length()) > maxBadgeChars) {
+        bTitle = bTitle.substring(0, maxBadgeChars - 2) + "..";
+    }
+    String bSub = badgeSub;
+    if (maxBadgeChars > 3 && static_cast<int>(bSub.length()) > maxBadgeChars) {
+        bSub = bSub.substring(0, maxBadgeChars - 2) + "..";
+    }
+    tft.setTextSize(FP);
+    tft.setTextColor(badgeAccent, badgeFill);
+    tft.drawCentreString(bTitle, tftWidth / 2, badgeY + 6, 1);
+    tft.setTextColor(sec, badgeFill);
+    tft.drawCentreString(bSub, tftWidth / 2, badgeY + badgeH - 13, 1);
 
     // Wait for OK / Esc / screen tap
     delay(150);
@@ -237,9 +343,10 @@ void showEyeOfRaAbout() {
     char macBuf[18];
     snprintf(macBuf, sizeof(macBuf), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
-    const char *layoutStr = (bruceConfig.mainMenuStyle == MAIN_MENU_SPLIT_DECK) ? "Split-Deck (B)"
-                            : (bruceConfig.mainMenuStyle == MAIN_MENU_GRID)     ? "Command Quad (A)"
-                                                                                : "Carousel";
+    const char *layoutStr = (bruceConfig.mainMenuStyle == MAIN_MENU_DOCK)         ? "Stealth Dock (C)"
+                            : (bruceConfig.mainMenuStyle == MAIN_MENU_SPLIT_DECK) ? "Split-Deck (B)"
+                            : (bruceConfig.mainMenuStyle == MAIN_MENU_GRID)       ? "Command Quad (A)"
+                                                                                  : "Carousel";
     String sdStr = "Not Mounted";
     if (sdcardMounted) {
         const uint64_t total = SD.totalBytes();

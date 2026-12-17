@@ -383,8 +383,8 @@ void initPwngrid() {
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
 
     wifi_config_t ap_cfg = {};
-    strlcpy((char *)ap_cfg.ap.ssid, "RaGotchi", sizeof(ap_cfg.ap.ssid));
-    ap_cfg.ap.ssid_len = strlen("RaGotchi");
+    strlcpy((char *)ap_cfg.ap.ssid, "EyeOfRa", sizeof(ap_cfg.ap.ssid));
+    ap_cfg.ap.ssid_len = strlen("EyeOfRa");
     ap_cfg.ap.channel = 1;
     ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
     ap_cfg.ap.ssid_hidden = 1;

@@ -382,7 +382,7 @@ void brucegotchi_start() {
         esp_wifi_set_promiscuous_rx_cb(nullptr);
         wifiDisconnect();
         clearPwngridPeers();
-        displayError("Low RAM for RaGotchi", true);
+        displayError("Low RAM for Telemetry", true);
         return;
     }
     BruceState &s = *sPtr;
@@ -420,7 +420,7 @@ void brucegotchi_start() {
                 {channel_status, toggle_all_channels},
                 {"Main Menu", lambdaHelper(set_pwnagotchi_exit, true)},
             };
-            loopOptions(pwnMenu, MENU_TYPE_SUBMENU, "RaGotchi");
+            loopOptions(pwnMenu, MENU_TYPE_SUBMENU, "Idle Telemetry");
             if (pwnagotchi_exit) break;
             tft.fillScreen(bruceConfig.bgColor);
             drawTopCanvas();

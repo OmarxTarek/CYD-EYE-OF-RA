@@ -48,6 +48,8 @@ const char *decryptStatusToLabel(FrameDecryptStatus status) {
         case FrameDecryptStatus::OK_HYBRID_RSA_AES: return "HYBRID RSA+AES OK";
         case FrameDecryptStatus::LOCKED_NO_KEY: return "LOCKED (NO KEY)";
         case FrameDecryptStatus::TAG_INVALID: return "TAG INVALID (TAMPERED)";
+        case FrameDecryptStatus::REPLAY_BLOCKED: return "REJECTED: REPLAY DETECTED";
+        case FrameDecryptStatus::DOWNGRADE_BLOCKED: return "REJECTED: POLICY VIOLATION";
         case FrameDecryptStatus::MALFORMED:
         default: return "MALFORMED FRAME";
     }

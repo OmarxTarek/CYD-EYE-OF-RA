@@ -26,7 +26,7 @@ void BleMenu::optionsMenu() {
 #endif
 #if !defined(LITE_VERSION)
     menuOptions.push_back({"BLE Discovery", ble_scan});
-    menuOptions.push_back({"BLE Sentinel", eye_of_ra::runBleSentinel});
+    menuOptions.push_back({"BLE Tracker Audit", eye_of_ra::runBleSentinel});
     menuOptions.push_back({"Media Cmds", [=]() { MediaCommands(hid_ble, true); }});
     menuOptions.push_back({"iBeacon", [=]() {
                            ibeacon("EyeOfRa", "e4c159a0-8c82-11e6-bdf4-0800200c9a66", 0x004C);

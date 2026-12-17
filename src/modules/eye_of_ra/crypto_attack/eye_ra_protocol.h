@@ -47,6 +47,8 @@ constexpr uint8_t kNodeSniffer = 3;    // CYD #3 (Passive Sniffer / Decryptor / 
 // Header flag bits (EyeRaWireHeader::flags)
 constexpr uint8_t kEyeRaFlagNone = 0x00;
 constexpr uint8_t kEyeRaFlagTamper = 0x01;
+constexpr uint8_t kEyeRaFlagReplay = 0x02;
+constexpr uint8_t kEyeRaFlagDowngrade = 0x04;
 constexpr uint8_t EYE_RA_FLAG_TAMPER = kEyeRaFlagTamper;
 
 // Shared default lab passphrase hashed with SHA-256 into the 32-byte AES-256-GCM PSK
@@ -86,6 +88,8 @@ enum class FrameDecryptStatus : uint8_t {
     MALFORMED = 5,         // Invalid wire frame or mbedTLS internal failure
     OK_RSA_OAEP = 6,       // RSA_1024_OAEP private-key unwrap + SHA-256 tag verified
     OK_HYBRID_RSA_AES = 7, // HYBRID_RSA_AES RSA-1024 key unwrap + AES-256-GCM AEAD tag verified
+    REPLAY_BLOCKED = 8,    // Blue-Team Anti-Replay sliding window rejected duplicate/stale msg_seq
+    DOWNGRADE_BLOCKED = 9, // Blue-Team Strict Cipher Policy rejected unencrypted/weak downgrade
 };
 
 inline bool isAuthenticatedDecryptOk(FrameDecryptStatus st) {

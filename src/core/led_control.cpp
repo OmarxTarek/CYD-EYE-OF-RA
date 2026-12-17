@@ -381,8 +381,7 @@ void setLedBrightness(int value) {
     FastLED.show();
 }
 
-#define BrucePurple 9830500 // Custom purple color for Bruce
-// TODO: 3852441 -> 3849837
+#define EyeOfRaGold 0xFBFF00 // Signature Eye of Ra solar gold LED color
 void setLedColorConfig() {
     ledPreviewMode(true);
 
@@ -393,7 +392,7 @@ void setLedColorConfig() {
 
     constexpr ColorMapping colorMappings[] = {
         {"OFF",        CRGB::Black    },
-        {"Default",    BrucePurple    },
+        {"Default",    EyeOfRaGold    },
         {"White",      CRGB::White    },
         {"Red",        CRGB::Red      },
         {"Orange",     CRGB::OrangeRed},

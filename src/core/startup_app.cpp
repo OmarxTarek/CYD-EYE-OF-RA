@@ -32,7 +32,7 @@
 
 StartupApp::StartupApp() {
 #ifndef LITE_VERSION
-    _startupApps["Brucegotchi"] = []() { brucegotchi_start(); };
+    _startupApps["Idle Telemetry"] = []() { brucegotchi_start(); };
     _startupApps["Sniffer"] = []() { sniffer_setup(); };
 #if !defined(EYE_OF_RA_LEAN_MENU)
     _startupApps["GPS Tracker"] = []() { GPSTracker(); };

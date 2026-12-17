@@ -179,6 +179,7 @@ volatile int tftHeight = TFT_WIDTH;
 #include "core/settings.h"
 #include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
+#include "modules/eye_of_ra/stealth_mode.h"
 #if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER) && !defined(EYE_OF_RA_LEAN_MENU)
 #include "modules/bjs_interpreter/interpreter.h" // for JavaScript interpreter
 #endif
@@ -201,6 +202,10 @@ void begin_storage() {
     bool checkFS = setupSdCard();
     bruceConfig.fromFile(checkFS);
     bruceConfigPins.fromFile(checkFS);
+    if (bruceConfig.upgradedToPortraitV3) {
+        bruceConfigPins.setRotation(ROTATION);
+        bruceConfig.upgradedToPortraitV3 = false;
+    }
 }
 
 /*********************************************************************
@@ -303,7 +308,8 @@ void boot_screen() {
     const int16_t logoW = eye_of_ra::kEyeLogoCols * cellW;
     const int16_t logoH = eye_of_ra::kEyeLogoRows * cellH;
     const int16_t logoX = (screenW - logoW) / 2;
-    const int16_t logoY = (screenH >= logoH + 36) ? 4 : 2;
+    const int16_t totalBlockH = logoH + 38;
+    const int16_t logoY = (screenH > totalBlockH + 8) ? ((screenH - totalBlockH) / 2) : 4;
 
     const uint16_t pri = bruceConfig.priColor;
     const uint16_t sec = bruceConfig.secColor;
@@ -314,7 +320,7 @@ void boot_screen() {
         uint16_t b = ((c & 0x1F) * num) / den;
         return (uint16_t)((r << 11) | (g << 5) | b);
     };
-    const uint16_t logoPalette[4] = {bg, scale565(pri, 3, 10), scale565(pri, 6, 10), pri};
+    const uint16_t logoPalette[4] = {bg, scale565(pri, 1, 4), scale565(pri, 1, 2), scale565(pri, 7, 8)};
 
     uint32_t bitIdx = 0;
     for (int16_t r = 0; r < eye_of_ra::kEyeLogoRows; ++r) {
@@ -329,19 +335,19 @@ void boot_screen() {
         }
     }
 
-    // Compact "EYE OF RA" title + per-CYD board tag/version underneath the full-size logo
-    const int16_t titleY = logoY + logoH + 4;
-    tft.setTextColor(pri, bg);
+    // Compact "EYE OF RA" title + per-CYD board tag/version underneath the centered logo
+    const int16_t titleY = logoY + logoH + 6;
+    tft.setTextColor(scale565(pri, 7, 8), bg);
     tft.setTextSize(FM);
-    tft.drawCentreString("E Y E   O F   R A", screenW / 2, titleY, 1);
+    tft.drawCentreString("E Y E  O F  R A", screenW / 2, titleY, 1);
 
-    const int16_t subY = titleY + 18;
+    const int16_t subY = titleY + 20;
     if (subY + 8 <= screenH) {
         tft.setTextSize(FP);
         tft.setTextColor(sec, bg);
         const String bootSub = bruceConfig.boardTag.isEmpty()
-                                   ? (String("v") + eye_of_ra::kVersion + " // AUTHORIZED LAB USE ONLY")
-                                   : (bruceConfig.boardTag + " // AUTHORIZED LAB USE ONLY");
+                                   ? (String("v") + eye_of_ra::kVersion + " // AUTHORIZED LAB")
+                                   : (bruceConfig.boardTag + " // EYE OF RA LAB");
         tft.drawCentreString(bootSub, screenW / 2, subY, 1);
     }
     tft.setTextColor(pri, bg);
@@ -542,22 +548,23 @@ void setup() {
     sdcardMounted = false;
     wifiConnected = false;
     BLEConnected = false;
-    bruceConfig.bright = 100; // theres is no value yet
+    bruceConfig.bright = 75; // comfortable stealth backlight default before config loads
     bruceConfigPins.rotation = ROTATION;
     setup_gpio();
 
     tft.init();
     tft.setRotation(bruceConfigPins.rotation);
     tft.fillScreen(TFT_BLACK);
-    // bruceConfig is not read yet.. just to show something on screen due to long boot time
-    tft.setTextColor(TFT_PURPLE, TFT_BLACK);
-    tft.drawCentreString("Booting", tft.width() / 2, tft.height() / 2, 1);
+    // bruceConfig is not read yet.. subtle gold boot pulse
+    tft.setTextColor(0x9480, TFT_BLACK);
+    tft.drawCentreString("EYE OF RA", tft.width() / 2, tft.height() / 2, 1);
     RAM_LOG("first-display-elem"); // first element drawn on screen
 
     _pre_storage_gpio();
     begin_storage();
     RAM_LOG("after-storage"); // bruceConfig/bruceConfigPins loaded from FS
     begin_tft();
+    eye_of_ra::applyStealthOnBoot();
     init_clock();
     init_led();
     RAM_LOG("after-tft-clock-led");

@@ -37,9 +37,9 @@ uint16_t trxSoft565(uint16_t c) {
 }
 
 constexpr const char *kPresetMessages[] = {
-    "EyeOfRa Lab Ping",
-    "Secret Key: 4291",
-    "AXIS Demo Ready!",
+    "EyeOfRa Link Ping",
+    "Session Key: 4291",
+    "Crypto Link Ready",
     "Hello from CYD!",
 };
 constexpr size_t kPresetCount = sizeof(kPresetMessages) / sizeof(kPresetMessages[0]);
@@ -63,10 +63,11 @@ enum ControlId : int {
     CTRL_MSG = 4,
     CTRL_EDIT = 5,
     CTRL_TAMPER = 6,
-    CTRL_AUTO_TX = 7,
-    CTRL_SEND = 8,
-    CTRL_EXIT = 9,
-    CTRL_COUNT = 10,
+    CTRL_BLUE = 7,
+    CTRL_AUTO_TX = 8,
+    CTRL_SEND = 9,
+    CTRL_EXIT = 10,
+    CTRL_COUNT = 11,
 };
 
 const char *shortSuiteLabel(CipherSuite s) {
@@ -107,13 +108,16 @@ void drawPillButton(
     const uint16_t bg = bruceConfig.bgColor;
 
     if (primaryFill) {
-        tft.fillRoundRect(r.x, r.y, r.w, r.h, 3, accentColor);
-        if (focused) { tft.drawRoundRect(r.x, r.y, r.w, r.h, 3, 0xFFFF); }
-        tft.setTextColor(bg, accentColor);
-    } else {
-        tft.fillRoundRect(r.x, r.y, r.w, r.h, 3, bg);
+        const uint16_t smoked = trxScale565(accentColor, 1, 6);
+        tft.fillRoundRect(r.x, r.y, r.w, r.h, 3, smoked);
         tft.drawRoundRect(r.x, r.y, r.w, r.h, 3, focused ? 0xFFFF : accentColor);
-        tft.setTextColor(focused ? 0xFFFF : accentColor, bg);
+        tft.drawFastHLine(r.x + 3, r.y + 1, r.w - 6, accentColor);
+        tft.setTextColor(focused ? 0xFFFF : accentColor, smoked);
+    } else {
+        const uint16_t idleFill = trxScale565(accentColor, 1, 20);
+        tft.fillRoundRect(r.x, r.y, r.w, r.h, 3, idleFill);
+        tft.drawRoundRect(r.x, r.y, r.w, r.h, 3, focused ? 0xFFFF : trxScale565(accentColor, 2, 3));
+        tft.setTextColor(focused ? 0xFFFF : accentColor, idleFill);
     }
 
     tft.setTextSize(FP);
@@ -136,7 +140,7 @@ struct ViewState {
     uint16_t lastTxSeq = 0;
     CipherSuite lastTxSuite = CipherSuite::AES_256_GCM;
     size_t lastTxWireBytes = 0;
-    bool lastTxTampered = false;
+    RedProbeMode lastTxProbe = RedProbeMode::OFF;
 
     bool hasRx = false;
     bool lastRxWasSelf = false;
@@ -208,8 +212,8 @@ void computeLayout(TouchRect outRects[CTRL_COUNT], int &outBoxY, int &outBoxH) {
     const int row2Y = row1Y + row1H + 3;
     const int row2H = 18;
     const int usable2 = innerW - 2 * gap;
-    const int wEdit = (usable2 * 20) / 100;
-    const int wTamp = (usable2 * 26) / 100;
+    const int wEdit = (usable2 * 18) / 100;
+    const int wTamp = (usable2 * 30) / 100;
     const int wMsg = usable2 - (wEdit + wTamp);
     cx = innerX;
     outRects[CTRL_MSG] = {cx, row2Y, wMsg, row2H};
@@ -218,14 +222,19 @@ void computeLayout(TouchRect outRects[CTRL_COUNT], int &outBoxY, int &outBoxH) {
     cx += wEdit + gap;
     outRects[CTRL_TAMPER] = {cx, row2Y, wTamp, row2H};
 
-    // Row 3: [AUTO-TX:OFF / 3s] [SEND >>] — two wide, exhibition-friendly touch pills
+    // Row 3: [BLU:RPLY/FULL/OPEN] [AUTO:3s] [SEND >>] — fits cleanly in both 240px Portrait & 320px Landscape
     const int row3Y = row2Y + row2H + 3;
     const int row3H = 19;
-    const int usable3 = innerW - gap;
-    const int wAuto = usable3 / 2;
-    const int wSend = usable3 - wAuto;
-    outRects[CTRL_AUTO_TX] = {innerX, row3Y, wAuto, row3H};
-    outRects[CTRL_SEND] = {innerX + wAuto + gap, row3Y, wSend, row3H};
+    const int usable3 = innerW - 2 * gap;
+    const int wBlue = (usable3 * 36) / 100;
+    const int wAuto = (usable3 * 30) / 100;
+    const int wSend = usable3 - (wBlue + wAuto);
+    cx = innerX;
+    outRects[CTRL_BLUE] = {cx, row3Y, wBlue, row3H};
+    cx += wBlue + gap;
+    outRects[CTRL_AUTO_TX] = {cx, row3Y, wAuto, row3H};
+    cx += wAuto + gap;
+    outRects[CTRL_SEND] = {cx, row3Y, wSend, row3H};
 
     outBoxY = row3Y + row3H + 3;
     outBoxH = tftHeight - BORDER_OFFSET_FROM_SCREEN_EDGE - 3 - outBoxY;
@@ -300,16 +309,28 @@ void renderHeaderAndControls(
         false,
         sec
     );
+    const bool redActive = (trx.redProbeMode() != RedProbeMode::OFF);
     drawPillButton(
         rects[CTRL_TAMPER],
-        trx.tamperEnabled() ? "TAMP:1B" : "TAMP:0",
+        redProbeShortLabel(trx.redProbeMode()),
         st.focusedCtrl == CTRL_TAMPER,
-        trx.tamperEnabled(),
-        trx.tamperEnabled() ? kColorRedAlert : sec
+        redActive,
+        redActive ? kColorRedAlert : sec
+    );
+    const BlueDefenseMode bMode = trx.blueDefenseMode();
+    const uint16_t bCol = (bMode == BlueDefenseMode::STRICT_FULL) ? kColorGreenOk
+                          : (bMode == BlueDefenseMode::ANTI_REPLAY) ? 0x05FF
+                                                                    : kColorAmberLock;
+    drawPillButton(
+        rects[CTRL_BLUE],
+        blueDefenseShortLabel(bMode),
+        st.focusedCtrl == CTRL_BLUE,
+        bMode != BlueDefenseMode::OPEN,
+        bCol
     );
     drawPillButton(
         rects[CTRL_AUTO_TX],
-        st.autoTxEnabled ? "AUTO-TX:3s" : "AUTO-TX:OFF",
+        st.autoTxEnabled ? "AUTO:3s" : "AUTO:0",
         st.focusedCtrl == CTRL_AUTO_TX,
         st.autoTxEnabled,
         st.autoTxEnabled ? kColorGreenOk : sec
@@ -346,10 +367,11 @@ void renderTelemetryBox(const ViewState &st, int boxY, int boxH) {
         txLine = "TX > Tap [SEND >>] to transmit EyeRaFrame";
         tft.setTextColor(sec, bg);
     } else {
+        const bool isRed = (st.lastTxProbe != RedProbeMode::OFF);
         txLine = "TX #" + String(st.lastTxSeq) + " [" + String(shortSuiteLabel(st.lastTxSuite)) +
                  "] " + String(st.lastTxWireBytes) + "B" +
-                 (st.lastTxTampered ? " (TAMPERED)" : " Sent");
-        tft.setTextColor(st.lastTxTampered ? kColorRedAlert : softCol, bg);
+                 (isRed ? (String(" ") + redProbeShortLabel(st.lastTxProbe)) : String(" OK"));
+        tft.setTextColor(isRed ? kColorRedAlert : softCol, bg);
     }
     tft.drawString(truncateText(txLine, maxLineChars), innerX + 5, boxY + 4, 1);
 
@@ -378,20 +400,37 @@ void renderTelemetryBox(const ViewState &st, int boxY, int boxH) {
     String origin = st.lastRxWasSelf ? "SELF-LOOP" : (String(rx.rssi) + "dBm OTA");
     String rxMeta = "RX #" + String(rx.msg_seq) + " <- CYD#" + String(rx.sender_id) + " (" +
                     origin + ") " + String(shortSuiteLabel(rx.suite));
+    const bool tallBox = (boxH >= 115);
+    int curY = divY + 4;
     tft.setTextColor(pri, bg);
-    tft.drawString(truncateText(rxMeta, maxLineChars), innerX + 5, divY + 4, 1);
+    tft.drawString(truncateText(rxMeta, maxLineChars), innerX + 5, curY, 1);
+    curY += tallBox ? 13 : 11;
 
-    // Raw ciphertext hex line
+    // Raw ciphertext hex (2-line wrap in Vertical Portrait)
     String hexLine = "HEX: " + String(rx.cipher_hex);
     tft.setTextColor(sec, bg);
-    tft.drawString(truncateText(hexLine, maxLineChars), innerX + 5, divY + 15, 1);
+    if (tallBox && static_cast<int>(hexLine.length()) > maxLineChars && maxLineChars > 6) {
+        tft.drawString(hexLine.substring(0, maxLineChars), innerX + 5, curY, 1);
+        curY += 11;
+        tft.drawString(truncateText(hexLine.substring(maxLineChars), maxLineChars), innerX + 5, curY, 1);
+        curY += 13;
+    } else {
+        tft.drawString(truncateText(hexLine, maxLineChars), innerX + 5, curY, 1);
+        curY += tallBox ? 14 : 11;
+    }
 
-    // Decrypted plaintext or lockout message
+    // Decrypted plaintext or lockout message (2-line wrap in Vertical Portrait)
     String txtLine;
     uint16_t txtColor = softCol;
     if (rx.status == FrameDecryptStatus::LOCKED_NO_KEY) {
         txtLine = "MSG: <ENCRYPTED - TOGGLE KEY:ON>";
         txtColor = kColorAmberLock;
+    } else if (rx.status == FrameDecryptStatus::REPLAY_BLOCKED) {
+        txtLine = "MSG: <DROPPED - REPLAY DETECTED>";
+        txtColor = kColorRedAlert;
+    } else if (rx.status == FrameDecryptStatus::DOWNGRADE_BLOCKED) {
+        txtLine = "MSG: <DROPPED - POLICY VIOLATION>";
+        txtColor = kColorRedAlert;
     } else if (rx.status == FrameDecryptStatus::TAG_INVALID) {
         txtLine = "MSG: <DROPPED - AUTH/RSA TAG FAILED>";
         txtColor = kColorRedAlert;
@@ -403,16 +442,26 @@ void renderTelemetryBox(const ViewState &st, int boxY, int boxH) {
         txtColor = isAuthenticatedDecryptOk(rx.status) ? kColorGreenOk : softCol;
     }
     tft.setTextColor(txtColor, bg);
-    tft.drawString(truncateText(txtLine, maxLineChars), innerX + 5, divY + 26, 1);
+    if (tallBox && static_cast<int>(txtLine.length()) > maxLineChars && maxLineChars > 6) {
+        tft.drawString(txtLine.substring(0, maxLineChars), innerX + 5, curY, 1);
+        curY += 11;
+        tft.drawString(truncateText(txtLine.substring(maxLineChars), maxLineChars), innerX + 5, curY, 1);
+        curY += 13;
+    } else {
+        tft.drawString(truncateText(txtLine, maxLineChars), innerX + 5, curY, 1);
+        curY += 12;
+    }
 
-    // Bottom status badge inside box
-    const int badgeY = divY + 38;
-    const int availBadgeH = boxY + boxH - badgeY - 4;
-    const int badgeH = (availBadgeH > 22) ? 22 : availBadgeH;
-    if (badgeH >= 14) {
+    // Stealth bottom status badge anchored cleanly inside box
+    const int badgeH = tallBox ? 22 : min(20, boxY + boxH - curY - 4);
+    const int badgeY = tallBox ? (boxY + boxH - badgeH - 5) : curY;
+    if (badgeH >= 14 && badgeY >= curY - 2) {
         const uint16_t bCol = badgeColorForStatus(rx.status);
+        const uint16_t bBg = trxScale565(bCol, 1, 10);
+        tft.fillRoundRect(innerX + 4, badgeY, innerW - 8, badgeH, 3, bBg);
+        tft.fillRect(innerX + 5, badgeY + 2, 3, badgeH - 4, bCol);
         tft.drawRoundRect(innerX + 4, badgeY, innerW - 8, badgeH, 3, bCol);
-        tft.setTextColor(bCol, bg);
+        tft.setTextColor(bCol, bBg);
         tft.drawCentreString(
             truncateText(decryptStatusToLabel(rx.status), maxLineChars - 2),
             tftWidth / 2,
@@ -480,14 +529,14 @@ void runCryptoLinkTransceiverView(uint8_t initialNodeId, uint8_t channel) {
 
     auto transmitCurrentMsg = [&]() {
         size_t sentBytes = 0;
-        const bool wasTampered = trx.tamperEnabled();
+        const RedProbeMode probe = trx.redProbeMode();
         if (trx.sendMessage(st.currentMsg.c_str(), sentBytes)) {
             const uint32_t txNow = millis();
             st.hasTx = true;
             st.lastTxSeq = trx.lastTxSeq();
-            st.lastTxSuite = trx.suite();
+            st.lastTxSuite = (probe == RedProbeMode::DOWNGRADE) ? CipherSuite::PLAIN : trx.suite();
             st.lastTxWireBytes = sentBytes;
-            st.lastTxTampered = wasTampered;
+            st.lastTxProbe = probe;
             st.txFlashUntilMs = txNow + kActivityFlashMs;
             st.lastAutoTxMs = txNow;
             st.lastDotMask = computeActivityDotMask(st, txNow);
@@ -607,8 +656,15 @@ void runCryptoLinkTransceiverView(uint8_t initialNodeId, uint8_t channel) {
                 }
 
                 case CTRL_TAMPER:
-                    trx.toggleTamper();
+                    trx.cycleRedProbeMode();
                     renderHeaderAndControls(trx, st, rects);
+                    break;
+
+                case CTRL_BLUE:
+                    trx.cycleBlueDefenseMode();
+                    if (st.hasRx) { (void)trx.redecodeLastReceived(st.lastRx); }
+                    renderHeaderAndControls(trx, st, rects);
+                    renderTelemetryBox(st, boxY, boxH);
                     break;
 
                 case CTRL_AUTO_TX:

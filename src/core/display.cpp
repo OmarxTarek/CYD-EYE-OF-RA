@@ -73,34 +73,72 @@ void displayScrollingText(const String &text, Opt_Coord &coord, bool highlight) 
     }
 }
 
+namespace {
+
+uint16_t eorScale565(uint16_t c, uint8_t num, uint8_t den) {
+    uint16_t r = (((c >> 11) & 0x1F) * num) / den;
+    uint16_t g = (((c >> 5) & 0x3F) * num) / den;
+    uint16_t b = ((c & 0x1F) * num) / den;
+    return static_cast<uint16_t>((r << 11) | (g << 5) | b);
+}
+
+void drawHudPill(int rightX, int y, int h, const char *txt, uint16_t fg, uint16_t border, uint16_t fill, int &outLeftX) {
+    const int tw = static_cast<int>(strlen(txt)) * LW * FP;
+    const int pw = tw + 6;
+    const int px = rightX - pw;
+    tft.fillRoundRect(px, y, pw, h, 2, fill);
+    tft.drawRoundRect(px, y, pw, h, 2, border);
+    tft.setTextSize(FP);
+    tft.setTextColor(fg, fill);
+    tft.drawCentreString(txt, px + pw / 2, y + (h - LH * FP) / 2, 1);
+    outLeftX = px - 3;
+}
+
+} // namespace
+
 /***************************************************************************************
 ** Function name: TouchFooter
-** Description:   Draw touch screen footer
+** Description:   Eye of Ra v2.1 Stealth Dark Soft-Key Footer (<ESC | PREV | OK | NEXT)
 ***************************************************************************************/
 void TouchFooter(uint16_t color) {
 #if defined(HAS_TOUCH)
-    const int fx = BORDER_OFFSET_FROM_SCREEN_EDGE;
-    const int fy = tftHeight + BORDER_OFFSET_FROM_SCREEN_EDGE - 3;
-    const int fw = tftWidth - 2 * BORDER_OFFSET_FROM_SCREEN_EDGE;
-    const int fh = TOUCH_FOOTER_HEIGHT - BORDER_OFFSET_FROM_SCREEN_EDGE + 3;
+    const uint16_t bg = bruceConfig.bgColor;
+    const uint16_t cardFill = eorScale565(color, 1, 16);
+    const uint16_t cardEdge = eorScale565(color, 1, 4);
+    const uint16_t okFill = eorScale565(color, 1, 7);
+    const uint16_t okEdge = eorScale565(color, 3, 4);
+    const uint16_t escCol = 0xE328; // Muted coral-red (easy on eyes)
+    const uint16_t escEdge = 0x9183;
+    const uint16_t escFill = 0x1800;
+
+    const int fy = tftHeight + 2;
+    const int fh = TOUCH_FOOTER_HEIGHT - 4;
     const int q = tftWidth / 4;
-    const int textY = fy + (fh - LH * FM) / 2 + 1;
+    const int gap = 2;
+    const int textSize = (tftWidth >= 280) ? FM : FP;
+    const int textY = fy + (fh - LH * textSize) / 2;
 
-    // Clear footer band cleanly before drawing the 4-button bar: ESC | PREV | SEL | NEXT
-    tft.fillRect(0, tftHeight, tftWidth, TOUCH_FOOTER_HEIGHT, bruceConfig.bgColor);
-    tft.drawRoundRect(fx, fy, fw, fh, FP + 4, color);
+    // Clear footer band cleanly with a subtle divider hairline
+    tft.fillRect(0, tftHeight, tftWidth, TOUCH_FOOTER_HEIGHT, bg);
+    tft.drawFastHLine(BORDER_OFFSET_FROM_SCREEN_EDGE, tftHeight, tftWidth - 2 * BORDER_OFFSET_FROM_SCREEN_EDGE, cardEdge);
 
-    // Vertical dividers separating the 4 equal touch zones
-    for (int i = 1; i < 4; ++i) {
-        tft.drawFastVLine(i * q, fy + 2, fh - 4, color);
-    }
+    auto drawKey = [&](int slot, const char *label, uint16_t fill, uint16_t edge, uint16_t fg, bool accentTop = false) {
+        const int kx = slot * q + gap;
+        const int kw = (slot == 3 ? (tftWidth - slot * q) : q) - 2 * gap;
+        tft.fillRoundRect(kx, fy, kw, fh, 4, fill);
+        tft.drawRoundRect(kx, fy, kw, fh, 4, edge);
+        if (accentTop) {
+            tft.drawFastHLine(kx + 4, fy + 1, kw - 8, color);
+        }
+        tft.setTextSize(textSize);
+        tft.setTextColor(fg, fill);
+        tft.drawCentreString(label, kx + kw / 2, textY, 1);
+    };
 
-    tft.setTextColor(color, bruceConfig.bgColor);
-    tft.setTextSize(FM);
-    tft.drawCentreString("ESC", q / 2, textY, 1);
-    tft.drawCentreString("PREV", q + q / 2, textY, 1);
-    tft.drawCentreString("SEL", 2 * q + q / 2, textY, 1);
-    tft.drawCentreString("NEXT", 3 * q + q / 2, textY, 1);
+    drawKey(0, "<ESC", escFill, escEdge, escCol);
+    drawKey(1, "PREV", cardFill, cardEdge, bruceConfig.secColor);
+    drawKey(2, "OK", okFill, okEdge, color, true);
+    drawKey(3, "NEXT", cardFill, cardEdge, bruceConfig.secColor);
 #endif
 }
 /***************************************************************************************
@@ -200,47 +238,89 @@ std::vector<String> wrapText(const String &text, int maxCharsPerLine) {
 
 /***************************************************************************************
 ** Function name: displayRedStripe
-** Description:   Display Red Stripe with information (supports multi-line text wrapping)
+** Description:   Eye of Ra v2 Tactical Toast / Alert Card (dark obsidian surface +
+**                thick left severity rail + severity badge + multi-line wrapping)
 ***************************************************************************************/
 void displayRedStripe(const String &text, uint16_t fgcolor, uint16_t bgcolor) {
-    // detect if not running in interactive mode -> show nothing onscreen and return immediately
-    // if (server || isSleeping || isScreenOff) return; // webui is running
+    (void)fgcolor;
+    const uint16_t bg = bruceConfig.bgColor;
 
-    int size;
-    if (fgcolor == bgcolor && fgcolor == TFT_WHITE) fgcolor = TFT_BLACK;
+    // Infer semantic severity badge & accent color from legacy bgcolor parameter
+    uint16_t accent = bruceConfig.priColor;
+    const char *badge = "EOR";
+    if (bgcolor == TFT_RED) {
+        accent = 0xF800;
+        badge = "FAIL";
+    } else if (bgcolor == TFT_YELLOW) {
+        accent = 0xFD20;
+        badge = "WARN";
+    } else if (bgcolor == TFT_BLUE) {
+        accent = 0x05FF;
+        badge = "INFO";
+    } else if (bgcolor == TFT_DARKGREEN || bgcolor == TFT_GREEN) {
+        accent = 0x07E0;
+        badge = "OK";
+    }
 
-    // Calculate max chars per line based on font size
-    int maxCharsFM = (tftWidth - 2 * BORDER_PAD_X) / (LW * FM);
-    int maxCharsFP = (tftWidth - 2 * BORDER_PAD_X) / (LW * FP);
+    const int cardX = BORDER_PAD_X + 2;
+    const int cardW = tftWidth - 2 * cardX;
+    const int railW = 4;
+    const int contentX = cardX + railW + 8;
+    const int contentW = cardW - railW - 14;
 
-    // Determine if we need to wrap the text
+    int maxCharsFM = contentW / (LW * FM);
+    int maxCharsFP = contentW / (LW * FP);
+    if (maxCharsFM < 6) maxCharsFM = 6;
+    if (maxCharsFP < 10) maxCharsFP = 10;
+
+    int size = FP;
     std::vector<String> wrappedLines;
-
-    if (text.length() * LW * FM < (tftWidth - 2 * FM * LW)) {
-        // Text fits with FM font
+    if (static_cast<int>(text.length()) <= maxCharsFM * 2) {
         size = FM;
         wrappedLines = wrapText(text, maxCharsFM);
     } else {
-        // Text needs FP font or larger
         size = FP;
         wrappedLines = wrapText(text, maxCharsFP);
     }
+    if (wrappedLines.empty()) wrappedLines.push_back(text);
 
-    // Line pitch must fit the actual glyph height at this size, or wrapped lines overlap.
-    int lineHeight = LH * size + 2;
-    int boxHeight = wrappedLines.size() * lineHeight + 8;
+    const int headerH = 14;
+    const int lineHeight = LH * size + 3;
+    const int bodyH = static_cast<int>(wrappedLines.size()) * lineHeight + 8;
+    int cardH = headerH + bodyH + 4;
+    const int maxCardH = tftHeight - STATUS_BAR_HEIGHT - 16;
+    if (cardH > maxCardH) cardH = maxCardH;
+    const int cardY = (tftHeight - cardH) / 2;
+
+    const uint16_t cardBg = eorScale565(accent, 1, 14);
+    const uint16_t hdrBg = eorScale565(accent, 1, 6);
 
     tft.drawPixel(0, 0, 0);
-    tft.fillRoundRect(
-        BORDER_PAD_X, tftHeight / 2 - boxHeight / 2, tftWidth - 2 * BORDER_PAD_X, boxHeight, 7, bgcolor
-    );
-    tft.setTextColor(fgcolor, bgcolor);
-    tft.setTextSize(size);
+    // Subtle dark halo behind floating toast so underlying text never bleeds through
+    tft.fillRoundRect(cardX - 2, cardY - 2, cardW + 4, cardH + 4, 6, bg);
+    tft.fillRoundRect(cardX, cardY, cardW, cardH, 5, cardBg);
+    tft.fillRect(cardX + 1, cardY + 1, cardW - 2, headerH, hdrBg);
+    // Thick left severity rail + outer accent border
+    tft.fillRect(cardX + 1, cardY + 1, railW, cardH - 2, accent);
+    tft.drawRoundRect(cardX, cardY, cardW, cardH, 5, accent);
 
-    // Draw each line centered
-    int startY = tftHeight / 2 - (wrappedLines.size() * lineHeight) / 2;
+    // Top severity badge + tactical label
+    tft.setTextSize(FP);
+    tft.setTextColor(bg, accent);
+    const int badgeW = static_cast<int>(strlen(badge)) * LW + 6;
+    tft.fillRoundRect(contentX, cardY + 2, badgeW, 10, 2, accent);
+    tft.drawCentreString(badge, contentX + badgeW / 2, cardY + 3, 1);
+
+    tft.setTextColor(accent, hdrBg);
+    tft.drawString("EYE OF RA", contentX + badgeW + 6, cardY + 3, 1);
+
+    // Wrapped message lines
+    tft.setTextSize(size);
+    tft.setTextColor(TFT_WHITE, cardBg);
+    int startY = cardY + headerH + 6;
     for (size_t i = 0; i < wrappedLines.size(); i++) {
-        tft.drawCentreString(wrappedLines[i], tftWidth / 2, startY + i * lineHeight);
+        if (startY + static_cast<int>(i) * lineHeight + LH * size > cardY + cardH - 2) break;
+        tft.drawString(wrappedLines[i], contentX, startY + static_cast<int>(i) * lineHeight, 1);
     }
 }
 
@@ -560,7 +640,8 @@ int loopOptions(
 
     bool useTapToSelect = menuType == MENU_TYPE_REGULAR || menuType == MENU_TYPE_SUBMENU ||
                           ((bruceConfig.mainMenuStyle == MAIN_MENU_GRID ||
-                            bruceConfig.mainMenuStyle == MAIN_MENU_SPLIT_DECK) &&
+                            bruceConfig.mainMenuStyle == MAIN_MENU_SPLIT_DECK ||
+                            bruceConfig.mainMenuStyle == MAIN_MENU_DOCK) &&
                            menuType == MENU_TYPE_MAIN);
 
     bool prevTouchZoneOutsideFooterEnabled = touchZoneOutsideFooterEnabled;
@@ -623,12 +704,12 @@ int loopOptions(
     unsigned long menuOpenTs =
         0; // timestamp when this menu was first rendered (per-invocation, not shared across nested menus)
 #if defined(HAS_TOUCH)
-    bool showEscButton =
-        useTapToSelect && (menuType == MENU_TYPE_REGULAR || menuType == MENU_TYPE_SUBMENU);
-    const int escW = 5 * LW * FM + 4;
-    const int escH = LH * FM + 4;
-    const int escX = tftWidth - BORDER_OFFSET_FROM_SCREEN_EDGE - 2 - escW;
-    const int escY = BORDER_OFFSET_FROM_SCREEN_EDGE + 2;
+    // Dedicated <ESC soft-key lives on TouchFooter; keep top HUD bar 100% clear for status pills.
+    bool showEscButton = false;
+    const int escW = 0;
+    const int escH = 0;
+    const int escX = tftWidth;
+    const int escY = 0;
 #endif
     if (!compact) drawMainBorder();
     while (1) {
@@ -658,7 +739,7 @@ int loopOptions(
                 renderedByLambda = options[index].hover(options[index].hoverPointer, true);
 
             if (!renderedByLambda) {
-                if (menuType == MENU_TYPE_SUBMENU) drawSubmenu(index, options, subText);
+                if (menuType == MENU_TYPE_SUBMENU) drawSubmenu(index, options, subText, firstRender);
                 else
                     coord = drawOptions(
                         index,
@@ -847,7 +928,7 @@ int loopOptions(
                 redraw = true;
 #else
                 long _tmp = millis();
-#ifndef HAS_ENCODER // T-Embed doesn't need it
+#if !defined(HAS_ENCODER) && !defined(HAS_TOUCH) // Touch devices use dedicated <ESC footer key
                 LongPress = true;
                 while (PrevPress && menuType != MENU_TYPE_MAIN) {
                     if (millis() - _tmp > 200)
@@ -894,9 +975,8 @@ int loopOptions(
         /* Select and run function
         forceMenuOption is set by a SerialCommand to force a selection within the menu
         */
-        // Prevent immediate selection if the SEL button was already being held when the menu opened.
-        // Allow a short grace period for the user to release the button first.
-        static const unsigned long MENU_SELECT_IGNORE_MS = 600; // ms to ignore SEL after menu opens
+        // Short anti-bounce grace period after opening a menu so held taps don't double-trigger.
+        static const unsigned long MENU_SELECT_IGNORE_MS = 160; // ms to ignore SEL after menu opens
 
         if (forceMenuOption >= 0 || (millis() - menuOpenTs > MENU_SELECT_IGNORE_MS && check(SelPress))) {
             uint16_t chosen = index;
@@ -931,23 +1011,30 @@ int loopOptions(
 ** Dependencia: prog_handler =>>    0 - Flash, 1 - LittleFS
 ***************************************************************************************/
 void progressHandler(int progress, size_t total, const String &message) {
-    int barHeight = LH * FP + 5;
-    int barY = tftHeight - barHeight - BORDER_PAD_Y;
-    int barWidth = map(progress, 0, total, 0, tftWidth - 4 * BORDER_PAD_X);
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t bg = bruceConfig.bgColor;
+    const int barX = 2 * BORDER_PAD_X;
+    const int barMaxW = tftWidth - 4 * BORDER_PAD_X;
+    const int barHeight = LH * FP + 6;
+    const int barY = tftHeight - barHeight - BORDER_PAD_Y;
+    int barWidth = (total > 0) ? map(progress, 0, total, 0, barMaxW - 4) : 0;
+    if (barWidth < 0) barWidth = 0;
+    if (barWidth > barMaxW - 4) barWidth = barMaxW - 4;
     if (barWidth < 3) {
         tft.fillRect(
             BORDER_OFFSET_FROM_SCREEN_EDGE + 1,
             STATUS_BAR_HEIGHT - 3,
             tftWidth - 2 * (BORDER_OFFSET_FROM_SCREEN_EDGE + 1),
             tftHeight - STATUS_BAR_HEIGHT - BORDER_OFFSET_FROM_SCREEN_EDGE,
-            bruceConfig.bgColor
+            bg
         );
-        tft.drawRect(
-            2 * BORDER_PAD_X, barY - 2, tftWidth - 4 * BORDER_PAD_X, barHeight + 4, bruceConfig.priColor
-        );
-        displayRedStripe(message, TFT_WHITE, bruceConfig.priColor);
+        tft.fillRoundRect(barX, barY - 2, barMaxW, barHeight + 4, 3, eorScale565(pri, 1, 10));
+        tft.drawRoundRect(barX, barY - 2, barMaxW, barHeight + 4, 3, pri);
+        displayRedStripe(message, TFT_WHITE, pri);
     }
-    tft.fillRect(2 * BORDER_PAD_X, barY, barWidth, barHeight, bruceConfig.priColor);
+    if (barWidth > 0) {
+        tft.fillRoundRect(barX + 2, barY, barWidth, barHeight, 2, pri);
+    }
 }
 
 /***************************************************************************************
@@ -1094,16 +1181,19 @@ Opt_Coord drawOptions(
             options[i].y = cursorY;
             options[i].w = boxW;
             options[i].h = FM * LH + 4;
-            // Erase previously highlited element,
+            // Erase previously highlighted element
             if (i == last_index) {
                 tft.fillRoundRect(boxX + 2, cursorY + 2, boxW - 4, FM * LH + 2, 3, bruceConfig.bgColor);
             }
+            const uint16_t highlightColor = options[i].hasColor ? options[i].color : bruceConfig.priColor;
+            const uint16_t selFill = eorScale565(highlightColor, 1, 7);
             if (i == index) {
-                uint16_t highlightColor = options[i].hasColor ? options[i].color : bruceConfig.priColor;
-                tft.fillRoundRect(boxX + 2, cursorY + 2, boxW - 4, FM * LH + 2, 3, highlightColor);
+                tft.fillRoundRect(boxX + 2, cursorY + 2, boxW - 4, FM * LH + 2, 3, selFill);
+                tft.fillRect(boxX + 2, cursorY + 3, 3, FM * LH, highlightColor);
+                tft.drawRoundRect(boxX + 2, cursorY + 2, boxW - 4, FM * LH + 2, 3, highlightColor);
             }
 
-            if (options[i].selected) tft.setTextColor(selcolor, bgcolor); // if selected, change Text color
+            if (options[i].selected) tft.setTextColor(selcolor, bgcolor);
             else if (options[i].hasColor) tft.setTextColor(options[i].color, bgcolor);
             else tft.setTextColor(fgcolor, bgcolor);
             if (!options[i].enabled) tft.setTextColor(TFT_DARKGREY, bgcolor);
@@ -1115,15 +1205,14 @@ Opt_Coord drawOptions(
                 coord.y = tft.getCursorY() + 4;
                 coord.size = (boxW - 10) / (LW * FM) - 1;
                 coord.fgcolor = options[i].hasColor ? options[i].color : fgcolor;
-                coord.bgcolor = bgcolor;
+                coord.bgcolor = selFill;
             } else text += " ";
             text += String(options[i].label) + "                                                      ";
             tft.setCursor(boxX + BORDER_OFFSET_FROM_SCREEN_EDGE, tft.getCursorY() + 4);
 
-            // Draw text with appropriate colors for selection
+            // Stealth dark highlight: smoked obsidian fill + bright accent text (no glare)
             if (i == index) {
-                uint16_t highlightColor = options[i].hasColor ? options[i].color : bruceConfig.priColor;
-                tft.setTextColor(bgcolor, highlightColor);
+                tft.setTextColor(highlightColor, selFill);
             }
             tft.println(text.substring(0, (boxW - 10) / (LW * FM) - 1));
 
@@ -1157,11 +1246,6 @@ Opt_Coord drawOptions(
     // update history
     last_index = index;
 #if defined(HAS_TOUCH)
-    int escW = 5 * LW * FM + 4;
-    int escX = tftWidth - BORDER_OFFSET_FROM_SCREEN_EDGE - 2 - escW;
-    tft.setTextColor(getColorVariation(bruceConfig.priColor), bgcolor);
-    tft.setTextSize(FM);
-    tft.drawString("[ x ]", escX, BORDER_OFFSET_FROM_SCREEN_EDGE + 2, 1);
     TouchFooter();
 #endif
     return coord;
@@ -1169,68 +1253,166 @@ Opt_Coord drawOptions(
 
 /***************************************************************************************
 ** Function name: drawSubmenu
-** Description:   Original Eye of Ra Tactical Card List Submenu UI
-**                (Black + Electric Yellow cards, direct tap-to-select, scroll rail)
+** Description:   Eye of Ra v2.1 Stealth Obsidian Card Submenu
+**                (Matte dark cards + 3px accent spine, Portrait-native 7-row density,
+**                dirty-row differential redraw, zero top-bar [x] overlap)
 ***************************************************************************************/
-void drawSubmenu(int index, std::vector<Option> &options, const char *title) {
-    drawStatusBar();
+void drawSubmenu(int index, std::vector<Option> &options, const char *title, bool firstRender) {
+    static int s_lastSubIndex = -1;
+    static int s_lastSubPage = -1;
+    static int s_lastSubSize = -1;
+    static int s_lastSubW = 0;
+
     const int menuSize = static_cast<int>(options.size());
     if (menuSize <= 0) return;
 
     const uint16_t pri = bruceConfig.priColor;
     const uint16_t sec = bruceConfig.secColor;
     const uint16_t bg = bruceConfig.bgColor;
-    auto scale565 = [](uint16_t c, uint8_t num, uint8_t den) -> uint16_t {
-        uint16_t r = (((c >> 11) & 0x1F) * num) / den;
-        uint16_t g = (((c >> 5) & 0x3F) * num) / den;
-        uint16_t b = ((c & 0x1F) * num) / den;
-        return (uint16_t)((r << 11) | (g << 5) | b);
-    };
-    const uint16_t kHeaderBg = scale565(pri, 1, 8);
-    const uint16_t kCardBorder = scale565(pri, 3, 10);
-    const uint16_t kRailTrack = scale565(pri, 1, 6);
+    const uint16_t kHeaderBg = eorScale565(pri, 1, 14);
+    const uint16_t kHeaderLine = eorScale565(pri, 1, 3);
+    const uint16_t kCardBg = eorScale565(pri, 1, 20);
+    const uint16_t kCardBorder = eorScale565(pri, 1, 5);
+    const uint16_t kSelBg = eorScale565(pri, 1, 8);
+    const uint16_t kRailTrack = eorScale565(pri, 1, 10);
 
     const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 4;
     const int innerW = tftWidth - 2 * innerX;
-
-    // 1. Tactical Section Header Strip
     const int hdrY = STATUS_BAR_HEIGHT - 2;
     const int hdrH = 18;
-    tft.fillRect(innerX, hdrY, innerW, hdrH, kHeaderBg);
-    tft.fillRect(innerX, hdrY, 3, hdrH, pri);
-    tft.drawFastHLine(innerX, hdrY + hdrH - 1, innerW, pri);
 
-    String hdrTitle = "// ";
+    // 2. Card List Geometry: 7 roomy rows in Vertical 240x320, 5 in Horizontal 320x240
+    const int listTop = hdrY + hdrH + 4;
+    const int listBottom = tftHeight - BORDER_OFFSET_FROM_SCREEN_EDGE - 3;
+    const int listH = listBottom - listTop;
+
+    const int maxRows = (listH >= 215) ? 7 : ((listH >= 145) ? 5 : 4);
+    const bool hasPaging = menuSize > maxRows;
+    const int railW = hasPaging ? 15 : 0;
+    const int cardX = innerX;
+    const int cardW = hasPaging ? (innerW - railW - 4) : innerW;
+    const int gap = 3;
+    const int cardH = (listH - (maxRows - 1) * gap) / maxRows;
+
+    const int page = index / maxRows;
+    const int pageStart = page * maxRows;
+    const int pageEnd = (pageStart + maxRows < menuSize) ? (pageStart + maxRows) : menuSize;
+
+    auto drawCardRow = [&](int i, bool isSel) {
+        const int row = i - pageStart;
+        const int cy = listTop + row * (cardH + gap);
+        const bool isEnabled = options[i].enabled;
+
+        options[i].x = cardX;
+        options[i].y = cy;
+        options[i].w = cardW;
+        options[i].h = cardH;
+
+        String label = options[i].label;
+        const uint16_t accent = isEnabled ? (options[i].hasColor ? options[i].color : pri) : TFT_DARKGREY;
+
+        // Auto-pick FM vs FP so long labels remain fully readable on 240px Portrait screens
+        const int fmAvail = (cardW - (isSel ? 44 : 28)) / (LW * FM);
+        const int textSize = (static_cast<int>(label.length()) <= fmAvail && cardH >= 24) ? FM : FP;
+        const int textH = LH * textSize;
+        const int textY = cy + (cardH - textH) / 2;
+
+        if (isSel) {
+            const uint16_t selFill = isEnabled ? eorScale565(accent, 1, 8) : 0x18E3;
+            tft.fillRoundRect(cardX, cy, cardW, cardH, 4, selFill);
+            // Crisp 3px glowing left spine + thin outer accent border (stealth dark, zero glare)
+            tft.fillRect(cardX + 1, cy + 2, 3, cardH - 4, accent);
+            tft.drawRoundRect(cardX, cy, cardW, cardH, 4, accent);
+
+            const int labelX = cardX + 9;
+            const int pillW = 20;
+            const int pillH = 12;
+            const int pillX = cardX + cardW - pillW - 5;
+            const int pillY = cy + (cardH - pillH) / 2;
+
+            const int maxChars = (pillX - labelX - 4) / (LW * textSize);
+            if (maxChars > 3 && static_cast<int>(label.length()) > maxChars) {
+                label = label.substring(0, maxChars - 2) + "..";
+            }
+            tft.setTextSize(textSize);
+            tft.setTextColor(isEnabled ? TFT_WHITE : TFT_DARKGREY, selFill);
+            tft.drawString(label, labelX, textY, 1);
+
+            // Subtle outlined [OK] pill instead of bright solid flood
+            tft.drawRoundRect(pillX, pillY, pillW, pillH, 2, accent);
+            tft.setTextSize(FP);
+            tft.setTextColor(accent, selFill);
+            tft.drawCentreString("OK", pillX + pillW / 2, pillY + 2, 1);
+        } else {
+            tft.fillRoundRect(cardX, cy, cardW, cardH, 4, kCardBg);
+            tft.drawRoundRect(cardX, cy, cardW, cardH, 4, kCardBorder);
+
+            char idxBuf[6];
+            snprintf(idxBuf, sizeof(idxBuf), "%02d", i + 1);
+            tft.setTextSize(FP);
+            tft.setTextColor(isEnabled ? eorScale565(pri, 2, 5) : TFT_DARKGREY, kCardBg);
+            tft.drawString(idxBuf, cardX + 6, cy + (cardH - LH * FP) / 2, 1);
+
+            const int labelX = cardX + 23;
+            const int maxChars = (cardW - 28) / (LW * textSize);
+            if (maxChars > 3 && static_cast<int>(label.length()) > maxChars) {
+                label = label.substring(0, maxChars - 2) + "..";
+            }
+            const uint16_t txtCol =
+                !isEnabled ? TFT_DARKGREY : (options[i].hasColor ? options[i].color : sec);
+            tft.setTextSize(textSize);
+            tft.setTextColor(txtCol, kCardBg);
+            tft.drawString(label, labelX, textY, 1);
+        }
+    };
+
+    const bool canDiffRedraw = !firstRender && (page == s_lastSubPage) && (menuSize == s_lastSubSize) &&
+                               (tftWidth == s_lastSubW) && (s_lastSubIndex >= pageStart) &&
+                               (s_lastSubIndex < pageEnd);
+
+    if (canDiffRedraw) {
+        if (s_lastSubIndex != index) {
+            drawCardRow(s_lastSubIndex, false);
+            drawCardRow(index, true);
+        }
+        char counterBuf[16];
+        snprintf(counterBuf, sizeof(counterBuf), "%02d/%02d", index + 1, menuSize);
+        tft.fillRect(innerX + innerW - 40, hdrY + 2, 38, hdrH - 4, kHeaderBg);
+        tft.setTextSize(FP);
+        tft.setTextColor(sec, kHeaderBg);
+        tft.drawRightString(counterBuf, innerX + innerW - 5, hdrY + 5, 1);
+        s_lastSubIndex = index;
+        return;
+    }
+
+    // Full clean render (first open, rotation change, or page transition)
+    drawStatusBar();
+
+    // 1. Stealth Tactical Section Header Strip
+    tft.fillRect(innerX, hdrY, innerW, hdrH, kHeaderBg);
+    tft.fillRect(innerX, hdrY + 2, 3, hdrH - 4, pri);
+    tft.drawFastHLine(innerX, hdrY + hdrH - 1, innerW, kHeaderLine);
+
+    String hdrTitle;
     if (title && title[0] != '\0') {
-        String tStr(title);
-        tStr.toUpperCase();
-        hdrTitle += tStr;
+        hdrTitle = String(title);
+        hdrTitle.toUpperCase();
     } else {
-        hdrTitle += "MENU";
+        hdrTitle = "MENU";
+    }
+    const int maxHdrChars = (innerW - 52) / (LW * FP);
+    if (maxHdrChars > 4 && static_cast<int>(hdrTitle.length()) > maxHdrChars) {
+        hdrTitle = hdrTitle.substring(0, maxHdrChars - 2) + "..";
     }
     tft.setTextSize(FP);
     tft.setTextColor(pri, kHeaderBg);
-    tft.drawString(hdrTitle, innerX + 7, hdrY + 5, 1);
+    tft.drawString(hdrTitle, innerX + 8, hdrY + 5, 1);
 
     char counterBuf[16];
     snprintf(counterBuf, sizeof(counterBuf), "%02d/%02d", index + 1, menuSize);
     tft.setTextColor(sec, kHeaderBg);
     tft.drawRightString(counterBuf, innerX + innerW - 5, hdrY + 5, 1);
 
-    // 2. Card List Geometry (5 comfortable touch cards per page on 320x240)
-    const int listTop = hdrY + hdrH + 4;
-    const int listBottom = tftHeight - BORDER_OFFSET_FROM_SCREEN_EDGE - 3;
-    const int listH = listBottom - listTop;
-
-    const int maxRows = (listH >= 145) ? 5 : 4;
-    const bool hasPaging = menuSize > maxRows;
-    const int railW = hasPaging ? 16 : 0;
-    const int cardX = innerX;
-    const int cardW = hasPaging ? (innerW - railW - 4) : innerW;
-    const int gap = 3;
-    const int cardH = (listH - (maxRows - 1) * gap) / maxRows;
-
-    // Reset all option hitboxes so off-page entries are never tappable
     for (auto &opt : options) {
         opt.x = 0;
         opt.y = 0;
@@ -1242,106 +1424,38 @@ void drawSubmenu(int index, std::vector<Option> &options, const char *title) {
     s_pageDownVisible = false;
 #endif
 
-    // Clear content area cleanly
     tft.fillRect(innerX, listTop, innerW, listH, bg);
-
-    const int page = index / maxRows;
-    const int pageStart = page * maxRows;
-    const int pageEnd = (pageStart + maxRows < menuSize) ? (pageStart + maxRows) : menuSize;
-
-    for (int row = 0; row < (pageEnd - pageStart); ++row) {
-        const int i = pageStart + row;
-        const int cy = listTop + row * (cardH + gap);
-        const bool isSel = (i == index);
-        const bool isEnabled = options[i].enabled;
-
-        // Register direct touch hitbox
-        options[i].x = cardX;
-        options[i].y = cy;
-        options[i].w = cardW;
-        options[i].h = cardH;
-
-        String label = options[i].label;
-        const int textSize = FM;
-        const int textH = LH * textSize;
-        const int textY = cy + (cardH - textH) / 2;
-
-        if (isSel) {
-            const uint16_t fillCol = isEnabled ? (options[i].hasColor ? options[i].color : pri) : TFT_DARKGREY;
-            tft.fillRoundRect(cardX, cy, cardW, cardH, 4, fillCol);
-
-            // Left chevron
-            tft.setTextSize(FM);
-            tft.setTextColor(bg, fillCol);
-            tft.drawString(">", cardX + 5, textY, 1);
-
-            // Label (clipped to leave room for [OK] badge)
-            const int labelX = cardX + 20;
-            const int rightReserve = 28;
-            const int maxChars = (cardW - 20 - rightReserve) / (LW * textSize);
-            if (maxChars > 3 && static_cast<int>(label.length()) > maxChars) {
-                label = label.substring(0, maxChars - 2) + "..";
-            }
-            tft.drawString(label, labelX, textY, 1);
-
-            // Crisp right [OK] hint
-            tft.setTextSize(FP);
-            tft.drawRightString("OK", cardX + cardW - 6, cy + (cardH - LH * FP) / 2, 1);
-        } else {
-            tft.fillRoundRect(cardX, cy, cardW, cardH, 4, bg);
-            tft.drawRoundRect(cardX, cy, cardW, cardH, 4, kCardBorder);
-
-            // Index badge on the left (01, 02, ...)
-            char idxBuf[6];
-            snprintf(idxBuf, sizeof(idxBuf), "%02d", i + 1);
-            tft.setTextSize(FP);
-            tft.setTextColor(isEnabled ? kCardBorder : TFT_DARKGREY, bg);
-            tft.drawString(idxBuf, cardX + 6, cy + (cardH - LH * FP) / 2, 1);
-
-            // Label
-            const int labelX = cardX + 24;
-            const int maxChars = (cardW - 28) / (LW * textSize);
-            if (maxChars > 3 && static_cast<int>(label.length()) > maxChars) {
-                label = label.substring(0, maxChars - 2) + "..";
-            }
-            const uint16_t txtCol =
-                !isEnabled ? TFT_DARKGREY : (options[i].hasColor ? options[i].color : sec);
-            tft.setTextSize(FM);
-            tft.setTextColor(txtCol, bg);
-            tft.drawString(label, labelX, textY, 1);
-        }
+    for (int i = pageStart; i < pageEnd; ++i) {
+        drawCardRow(i, i == index);
     }
 
-    // 3. Right-Edge Tactical Scroll Rail + Tappable Page Buttons
+    // 3. Right-Edge Stealth Scroll Rail + Tappable Page Buttons
     if (hasPaging) {
         const int railX = cardX + cardW + 4;
         const int btnH = 22;
 
-        // Up button
         tft.fillRoundRect(railX, listTop, railW, btnH, 3, kHeaderBg);
-        tft.drawRoundRect(railX, listTop, railW, btnH, 3, sec);
+        tft.drawRoundRect(railX, listTop, railW, btnH, 3, kHeaderLine);
         tft.setTextSize(FP);
         tft.setTextColor(pri, kHeaderBg);
         tft.drawCentreString("^", railX + railW / 2, listTop + (btnH - 8) / 2, 1);
 
-        // Down button
         const int dnY = listBottom - btnH;
         tft.fillRoundRect(railX, dnY, railW, btnH, 3, kHeaderBg);
-        tft.drawRoundRect(railX, dnY, railW, btnH, 3, sec);
+        tft.drawRoundRect(railX, dnY, railW, btnH, 3, kHeaderLine);
         tft.drawCentreString("v", railX + railW / 2, dnY + (btnH - 8) / 2, 1);
 
-        // Proportional scroll thumb between up/down buttons
         const int trackY = listTop + btnH + 3;
         const int trackH = dnY - 3 - trackY;
         if (trackH > 10) {
-            tft.fillRoundRect(railX + 5, trackY, 6, trackH, 2, kRailTrack);
+            tft.fillRoundRect(railX + 5, trackY, 5, trackH, 2, kRailTrack);
             const int totalPages = (menuSize + maxRows - 1) / maxRows;
             int thumbH = trackH / totalPages;
             if (thumbH < 12) thumbH = 12;
             const int thumbY = (totalPages > 1)
                                    ? (trackY + (page * (trackH - thumbH)) / (totalPages - 1))
                                    : trackY;
-            tft.fillRoundRect(railX + 4, thumbY, 8, thumbH, 2, pri);
+            tft.fillRoundRect(railX + 4, thumbY, 7, thumbH, 2, eorScale565(pri, 3, 4));
         }
 
 #if defined(HAS_TOUCH)
@@ -1361,125 +1475,108 @@ void drawSubmenu(int index, std::vector<Option> &options, const char *title) {
 #endif
     }
 
+    s_lastSubIndex = index;
+    s_lastSubPage = page;
+    s_lastSubSize = menuSize;
+    s_lastSubW = tftWidth;
+
 #if defined(HAS_TOUCH)
-    // Top-right [ x ] button (matches loopOptions() showEscButton hitbox)
-    tft.setTextColor(pri, bg);
-    tft.setTextSize(FM);
-    int escW = 5 * LW * FM + 4;
-    tft.drawString(
-        "[ x ]", tftWidth - BORDER_OFFSET_FROM_SCREEN_EDGE - 2 - escW, BORDER_OFFSET_FROM_SCREEN_EDGE + 2, 1
-    );
     TouchFooter();
 #endif
 }
 
 void drawStatusBar() {
-    uint8_t bat = getBattery();
-    if (bat > 0) drawBatteryStatus(bat);
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t sec = bruceConfig.secColor;
+    const uint16_t bg = bruceConfig.bgColor;
+    const uint16_t frameCol = eorScale565(pri, 2, 7);
+    const uint16_t hudBg = eorScale565(pri, 1, 16);
+    const uint16_t hudEdge = eorScale565(pri, 1, 4);
+    const uint16_t pillFill = eorScale565(pri, 1, 20);
+
+    const int bx = BORDER_OFFSET_FROM_SCREEN_EDGE;
+    const int bw = tftWidth - 2 * bx;
+    const int barH = STATUS_BAR_HEIGHT - bx - 5;
+
+    // Matte dark Eye of Ra HUD Top Bar (unobstructed — no [x] overlap!)
+    tft.fillRect(bx + 1, bx + 1, bw - 2, barH - 1, hudBg);
 
     if (bruceConfig.theme.border) {
-        tft.drawRoundRect(
-            BORDER_OFFSET_FROM_SCREEN_EDGE,
-            BORDER_OFFSET_FROM_SCREEN_EDGE,
-            tftWidth - 2 * BORDER_OFFSET_FROM_SCREEN_EDGE,
-            tftHeight - 2 * BORDER_OFFSET_FROM_SCREEN_EDGE,
-            5,
-            bruceConfig.priColor
-        );
-        tft.drawLine(
-            BORDER_OFFSET_FROM_SCREEN_EDGE,
-            STATUS_BAR_HEIGHT - 5,
-            tftWidth - BORDER_OFFSET_FROM_SCREEN_EDGE - 1,
-            STATUS_BAR_HEIGHT - 5,
-            bruceConfig.priColor
-        );
+        tft.drawRoundRect(bx, bx, bw, tftHeight - 2 * bx, 5, frameCol);
+        tft.drawFastHLine(bx + 1, STATUS_BAR_HEIGHT - 5, bw - 2, hudEdge);
     }
 
+    // Mini vector Horus-Eye emblem on the left
+    const int eyeCx = bx + 9;
+    const int eyeCy = bx + barH / 2 + 1;
+    tft.drawEllipse(eyeCx, eyeCy, 5, 3, eorScale565(pri, 3, 4));
+    tft.fillCircle(eyeCx, eyeCy, 1, pri);
+
+    // Left Board Role Tag or Clock (compact on 240px Portrait)
+    const int textX = bx + 18;
+    const int textY = bx + (barH - LH * FP) / 2 + 1;
+    tft.setTextSize(FP);
+    tft.setTextColor(eorScale565(pri, 4, 5), hudBg);
+    const int maxTagChars = (tftWidth >= 280) ? 15 : 10;
+    int tagPx = 0;
     if (clock_set) {
-        setTftDisplay(BORDER_PAD_X, BORDER_PAD_X, bruceConfig.priColor, FP, bruceConfig.bgColor);
-        tft.fillRect(BORDER_PAD_X, BORDER_PAD_X, LW * FP * 10, LH * FP, bruceConfig.bgColor);
 #if defined(HAS_RTC)
         updateTimeStr(_rtc.getTimeStruct());
 #else
         updateTimeStr(rtc.getTimeStruct());
 #endif
-        tft.print(timeStr);
+        String ts(timeStr);
+        if (static_cast<int>(ts.length()) > maxTagChars) ts = ts.substring(0, maxTagChars);
+        tft.drawString(ts, textX, textY, 1);
+        tagPx = static_cast<int>(ts.length()) * LW;
     } else {
-        setTftDisplay(BORDER_PAD_X, BORDER_PAD_X, bruceConfig.priColor, FP, bruceConfig.bgColor);
-        tft.fillRect(BORDER_PAD_X, BORDER_PAD_X, LW * FP * 16, LH * FP, bruceConfig.bgColor);
-        if (!bruceConfig.boardTag.isEmpty()) {
-            tft.print(bruceConfig.boardTag);
-        } else {
-            tft.print(String(eye_of_ra::kProjectName) + " " + String(eye_of_ra::kVersion));
+        String tag = !bruceConfig.boardTag.isEmpty() ? bruceConfig.boardTag : String(eye_of_ra::kProjectName);
+        if (static_cast<int>(tag.length()) > maxTagChars) {
+            tag = tag.substring(0, maxTagChars);
         }
+        tft.drawString(tag, textX, textY, 1);
+        tagPx = static_cast<int>(tag.length()) * LW;
     }
 
-    int iconCount = 0;
-    bool showSD = sdcardMounted;
-    bool showGPS = gpsConnected;
+    // Right-aligned live micro-pills (zero overlap with left tag!)
+    uint8_t bat = getBattery();
+    int pillRightX = bx + bw - 4;
+    if (bat > 0) {
+        drawBatteryStatus(bat);
+        pillRightX = tftWidth - bx - 68;
+    }
+
+    const int pillH = 12;
+    const int pillY = bx + (barH - pillH) / 2 + 1;
+    const int minLeftX = textX + tagPx + 6;
+
+    // Free Heap KB pill
+    char heapBuf[10];
+    snprintf(heapBuf, sizeof(heapBuf), "%luK", static_cast<unsigned long>(ESP.getFreeHeap() / 1024));
+    const int heapW = static_cast<int>(strlen(heapBuf)) * LW + 6;
+    if (pillRightX - heapW > minLeftX) {
+        drawHudPill(pillRightX, pillY, pillH, heapBuf, sec, hudEdge, pillFill, pillRightX);
+    }
+
 #ifdef CONFIG_IDF_TARGET_ESP32P4
-    bool showWifi = WiFi.isConnected() || WiFi.AP.started();
+    const bool showWifi = WiFi.isConnected() || WiFi.AP.started();
 #else
-    bool showWifi = (WiFi.getMode() != 0);
+    const bool showWifi = (WiFi.getMode() != 0);
 #endif
-    bool showWeb = isWebUIActive;
-    bool showBLE = BLEConnected;
-    bool showWG = isConnectedWireguard;
-    if (showSD) iconCount++;
-    if (showGPS) iconCount++;
-    if (showWifi) iconCount++;
-    if (showWeb) iconCount++;
-    if (showBLE) iconCount++;
-    if (showWG) iconCount++;
-
-    if (iconCount > 0) {
-        // Icon glyphs are fixed-size bitmaps (not text), so they don't scale with FP/FM/FG;
-        // only their position within the status bar is kept relative.
-        const int IW = 16;
-        const int IH = 16;
-        const int GAP = 6;
-        int totalW = iconCount * IW + (iconCount - 1) * GAP;
-        int sx = (tftWidth - totalW) / 2;
-        int iy = BORDER_OFFSET_FROM_SCREEN_EDGE + 2;
-        int idx = 0;
-
-        if (showSD) {
-            int x = sx + idx * (IW + GAP);
-            tft.fillRect(x, iy, IW, IH, bruceConfig.bgColor);
-            drawSdSmall(x, iy);
-            idx++;
-        }
-        if (showGPS) {
-            int x = sx + idx * (IW + GAP);
-            tft.fillRect(x, iy, IW, IH, bruceConfig.bgColor);
-            drawGpsSmall(x, iy);
-            idx++;
-        }
-        if (showWifi) {
-            int x = sx + idx * (IW + GAP);
-            tft.fillRect(x, iy, IW, IH, bruceConfig.bgColor);
-            drawWifiSmall(x, iy);
-            idx++;
-        }
-        if (showWeb) {
-            int x = sx + idx * (IW + GAP);
-            tft.fillRect(x, iy, IW, IH, bruceConfig.bgColor);
-            drawWebUISmall(x, iy);
-            idx++;
-        }
-        if (showBLE) {
-            int x = sx + idx * (IW + GAP);
-            tft.fillRect(x, iy, IW, IH, bruceConfig.bgColor);
-            drawBLESmall(x, iy);
-            idx++;
-        }
-        if (showWG) {
-            int x = sx + idx * (IW + GAP);
-            tft.fillRect(x, iy, IW, IH, bruceConfig.bgColor);
-            drawWireguardStatus(x, iy);
-            idx++;
-        }
+    if (showWifi && pillRightX - 24 > minLeftX) {
+        const char *wfLbl = isWebUIActive ? "WEB" : "WF";
+        drawHudPill(pillRightX, pillY, pillH, wfLbl, 0x0660, 0x0360, pillFill, pillRightX);
     }
+    if (BLEConnected && pillRightX - 20 > minLeftX) {
+        drawHudPill(pillRightX, pillY, pillH, "BT", 0x04DF, 0x027F, pillFill, pillRightX);
+    }
+    if (sdcardMounted && pillRightX - 20 > minLeftX) {
+        drawHudPill(pillRightX, pillY, pillH, "SD", 0x0660, 0x0360, pillFill, pillRightX);
+    }
+    if (bruceConfig.stealthMode && pillRightX - 36 > minLeftX) {
+        drawHudPill(pillRightX, pillY, pillH, "STLTH", 0x0660, 0x0360, pillFill, pillRightX);
+    }
+    (void)bg;
 }
 
 void drawMainBorder(bool clear) {

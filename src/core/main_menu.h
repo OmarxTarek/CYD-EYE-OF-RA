@@ -55,9 +55,10 @@ public:
     std::vector<MenuItemInterface *> getItems(void) { return _menuItems; }
     void hideAppsMenu();
 
-    // Grid layout rendering (Design A: MAIN_MENU_GRID) and Split-Deck (Design B: MAIN_MENU_SPLIT_DECK)
+    // Design A: Command Quad (GRID), Design B: Split-Deck, Design C: Stealth Dock
     void drawGrid(int index);
     void drawSplitDeck(int index);
+    void drawDock(int index);
     int gridIndexOf(MenuItemInterface *item);
 
     // Registered as gridPageTapHandler (see display.h) so loopOptions() can offer a page-up/down

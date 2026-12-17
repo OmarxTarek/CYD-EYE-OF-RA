@@ -3,6 +3,7 @@
 #include "core/display.h"
 #include "core/mykeyboard.h"
 #include "modules/eye_of_ra/crypto_attack/eye_ra_crypto.h"
+#include "modules/eye_of_ra/crypto_attack/red_blue_arena.h"
 #include "modules/eye_of_ra/ui/crypto_link_view.h"
 #include "modules/eye_of_ra/ui/lab_notice.h"
 #include "modules/eye_of_ra/ui/sniffer_view.h"
@@ -41,14 +42,15 @@ void runCryptoLinkMenu() {
     while (true) {
         String chLabel = "Lab Channel: CH " + String(gActiveChannel);
         std::vector<Option> items = {
-            {"Transceiver (TX + RX)",   []() { runCryptoLinkTransceiverView(1, gActiveChannel); }},
-            {"CYD #3: Passive Sniffer", runCyd3PassiveSniffer                                    },
-            {chLabel.c_str(),           []() { gActiveChannel = nextFallbackChannel(gActiveChannel); }},
-            {"Crypto Self-Test",
+            {"Encrypted Link (TX / RX)", []() { runCryptoLinkTransceiverView(1, gActiveChannel); }},
+            {"CYD #3: Passive Sniffer",  runCyd3PassiveSniffer                                    },
+            {"Session Audit Log",        runRedBlueScorecardMenu                                  },
+            {chLabel.c_str(),            []() { gActiveChannel = nextFallbackChannel(gActiveChannel); }},
+            {"Crypto Verification Test",
              []() {
                  const CryptoSelfTestReport rep = runEyeRaCryptoSelfTest();
                  Serial.printf(
-                     "[EyeOfRa][SelfTest] PSK=%d PLAIN=%d XOR=%d GCM=%d RSA=%d HYB=%d LOCKED=%d TAMPER=%d SNIFF=%d FreeHeap=%lu\n",
+                     "[EyeOfRa][SelfTest] PSK=%d PLAIN=%d XOR=%d GCM=%d RSA=%d HYB=%d LOCKED=%d TAMPER=%d SNIFF=%d RPLY=%d DWNG=%d FreeHeap=%lu\n",
                      rep.psk_ok,
                      rep.plain_ok,
                      rep.weak_xor_ok,
@@ -58,10 +60,12 @@ void runCryptoLinkMenu() {
                      rep.locked_no_key_ok,
                      rep.tamper_reject_ok,
                      rep.sniffer_filter_ok,
+                     rep.replay_guard_ok,
+                     rep.downgrade_guard_ok,
                      static_cast<unsigned long>(rep.free_heap_bytes)
                  );
                  showTelemetryScreen(
-                     "EYE OF RA // CRYPTO SELF-TEST",
+                     "EYE OF RA // CRYPTO VERIFY",
                      {
                          {"PSK :", rep.psk_ok ? "SHA-256 OK (256-bit)" : "FAIL"},
                          {"CLR :", (rep.plain_ok && rep.weak_xor_ok) ? "PLAIN + WEAK_XOR OK" : "FAIL"},
@@ -72,9 +76,13 @@ void runCryptoLinkMenu() {
                          {"LOCK:", rep.locked_no_key_ok ? "Key-OFF Lockout OK" : "FAIL"},
                          {"TAMP:", rep.tamper_reject_ok ? "1-Bit Tamper Rejected" : "FAIL"},
                          {"802 :", rep.sniffer_filter_ok ? "0x5241 Filter OK" : "FAIL"},
+                         {"POL :",
+                          (rep.replay_guard_ok && rep.downgrade_guard_ok)
+                              ? "Replay + Strict Policy OK"
+                              : "FAIL"},
                          {"HEAP:", String(rep.free_heap_bytes / 1024) + " KB free"},
                      },
-                     rep.allPassed() ? "ALL CRYPTO GATES PASSED" : "CRYPTO SELF-TEST FAILED",
+                     rep.allPassed() ? "ALL 11 VERIFICATION GATES OK" : "VERIFICATION FAILED",
                      "Tap screen or OK to return"
                  );
              }},

@@ -1,5 +1,6 @@
 #include "utils.h"
 #include "core/wifi/wifi_common.h" //to return MAC addr
+#include "modules/eye_of_ra/eye_of_ra.h"
 #include "scrollableTextArea.h"
 #include <Preferences.h>
 #include <globals.h>
@@ -135,7 +136,7 @@ void updateTimeStr(struct tm timeInfo) {
 void showDeviceInfo() {
     ScrollableTextArea area = ScrollableTextArea("DEVICE INFO");
 
-    area.addLine("Bruce Version: " + String(BRUCE_VERSION));
+    area.addLine("Eye of Ra: v" + String(eye_of_ra::kVersion) + " (" + String(DEVICE_NAME) + ")");
     area.addLine("EEPROM size: " + String(EEPROMSIZE));
     area.addLine("");
     area.addLine("[MEMORY]");

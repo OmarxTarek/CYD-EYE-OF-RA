@@ -1,4 +1,5 @@
 #include "eye_ra_crypto.h"
+#include "red_blue_arena.h"
 
 #include <Arduino.h>
 #include <esp_random.h>
@@ -852,6 +853,46 @@ CryptoSelfTestReport runEyeRaCryptoSelfTest() {
 
         report.sniffer_filter_ok = matchValid && (extractedLen == n) &&
                                    (memcmp(extractedMac, kTestMac, 6) == 0) && rejectedForeign;
+    }
+
+    // 7. Red vs. Blue Guard gates: sliding-window anti-replay + strict cipher downgrade rejection
+    {
+        BlueTeamGuard guard;
+        guard.setMode(BlueDefenseMode::STRICT_FULL);
+
+        // 7a. Anti-Replay gate on authenticated AES-256-GCM frame
+        if (report.psk_ok &&
+            encryptEyeRaMessage(
+                CipherSuite::AES_256_GCM, kNodeSenderTx, 77, kSampleMsg, sc->psk, sc->txFrame
+            )) {
+            const size_t n = serializeEyeRaFrame(sc->txFrame, sc->wireBuf, sizeof(sc->wireBuf));
+            (void)decodeEyeRaWirePacket(
+                sc->wireBuf, n, true, sc->psk, kTestMac, millis(), -45, kEyeRaDefaultChannel, sc->rec
+            );
+            const FrameDecryptStatus firstSt = guard.enforce(sc->rec, true);
+
+            (void)decodeEyeRaWirePacket(
+                sc->wireBuf, n, true, sc->psk, kTestMac, millis(), -45, kEyeRaDefaultChannel, sc->rec
+            );
+            const FrameDecryptStatus replaySt = guard.enforce(sc->rec, true);
+
+            report.replay_guard_ok = (firstSt == FrameDecryptStatus::OK_AUTHENTICATED) &&
+                                     (replaySt == FrameDecryptStatus::REPLAY_BLOCKED) &&
+                                     !sc->rec.tag_valid && (sc->rec.decrypted_text[0] == '\0');
+        }
+
+        // 7b. Strict Cipher Policy downgrade rejection on PLAIN frame
+        if (encryptEyeRaMessage(
+                CipherSuite::PLAIN, kNodeSenderTx, 78, kSampleMsg, sc->psk, sc->txFrame
+            )) {
+            const size_t n = serializeEyeRaFrame(sc->txFrame, sc->wireBuf, sizeof(sc->wireBuf));
+            (void)decodeEyeRaWirePacket(
+                sc->wireBuf, n, true, sc->psk, kTestMac, millis(), -45, kEyeRaDefaultChannel, sc->rec
+            );
+            const FrameDecryptStatus dwngSt = guard.enforce(sc->rec, true);
+            report.downgrade_guard_ok = (dwngSt == FrameDecryptStatus::DOWNGRADE_BLOCKED) &&
+                                        !sc->rec.tag_valid && (sc->rec.decrypted_text[0] == '\0');
+        }
     }
 
     report.locked_no_key_ok = gcmLockedOk && rsaLockedOk && hybLockedOk;

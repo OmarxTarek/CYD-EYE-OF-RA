@@ -10,6 +10,7 @@
 #include "modules/ble/ble_common.h"
 #include "modules/eye_of_ra/crypto_attack/eye_ra_crypto.h"
 #include "modules/eye_of_ra/crypto_attack/eye_ra_protocol.h"
+#include "modules/eye_of_ra/crypto_attack/red_blue_arena.h"
 #include "modules/eye_of_ra/export/sniffer_logger.h"
 #include "modules/eye_of_ra/eye_of_ra.h"
 #include <Arduino.h>
@@ -29,6 +30,7 @@ namespace {
 constexpr uint16_t kColGreenOk = 0x07E0;
 constexpr uint16_t kColAmberLock = 0xFD20;
 constexpr uint16_t kColRedAlert = 0xF800;
+constexpr uint16_t kColCyanGuard = 0x05FF;
 constexpr size_t kSniffQueueSlots = 10;
 constexpr uint32_t kSniffFlashMs = 260;
 
@@ -226,10 +228,11 @@ struct SniffRect {
 enum SniffCtrl : int {
     SCTRL_KEY = 0,
     SCTRL_CHAN = 1,
-    SCTRL_TAMPER = 2,
-    SCTRL_PSK = 3,
-    SCTRL_EXIT = 4,
-    SCTRL_COUNT = 5,
+    SCTRL_BLUE = 2,
+    SCTRL_TAMPER = 3,
+    SCTRL_PSK = 4,
+    SCTRL_EXIT = 5,
+    SCTRL_COUNT = 6,
 };
 
 // Heap-allocated session state so loopTask uses <128 bytes of stack regardless of menu depth.
@@ -238,6 +241,7 @@ struct SnifferSession {
 
     bool keyEnabled = false; // Starts Key OFF per docs/EXHIBITION_CHECKLIST.md Step 5.3B
     int focusedCtrl = SCTRL_KEY;
+    BlueTeamGuard blueGuard;
     uint32_t capturedFrames = 0;
     uint32_t sdSavedCount = 0;
     uint32_t lastShownIgnored = 0;
@@ -281,6 +285,8 @@ uint16_t statusBadgeColor(FrameDecryptStatus st) {
         case FrameDecryptStatus::OK_PLAIN:
         case FrameDecryptStatus::OK_WEAK_XOR: return kColorYellow;
         case FrameDecryptStatus::LOCKED_NO_KEY: return kColAmberLock;
+        case FrameDecryptStatus::REPLAY_BLOCKED:
+        case FrameDecryptStatus::DOWNGRADE_BLOCKED:
         case FrameDecryptStatus::TAG_INVALID:
         case FrameDecryptStatus::MALFORMED:
         default: return kColRedAlert;
@@ -310,15 +316,17 @@ void drawSniffButton(
     bool filled,
     uint16_t color
 ) {
-    const uint16_t bg = bruceConfig.bgColor;
     if (filled) {
-        tft.fillRoundRect(r.x, r.y, r.w, r.h, 3, color);
-        if (focused) { tft.drawRoundRect(r.x, r.y, r.w, r.h, 3, 0xFFFF); }
-        tft.setTextColor(bg, color);
-    } else {
-        tft.fillRoundRect(r.x, r.y, r.w, r.h, 3, bg);
+        const uint16_t smoked = sniffScale565(color, 1, 6);
+        tft.fillRoundRect(r.x, r.y, r.w, r.h, 3, smoked);
         tft.drawRoundRect(r.x, r.y, r.w, r.h, 3, focused ? 0xFFFF : color);
-        tft.setTextColor(focused ? 0xFFFF : color, bg);
+        tft.drawFastHLine(r.x + 3, r.y + 1, r.w - 6, color);
+        tft.setTextColor(focused ? 0xFFFF : color, smoked);
+    } else {
+        const uint16_t idleFill = sniffScale565(color, 1, 20);
+        tft.fillRoundRect(r.x, r.y, r.w, r.h, 3, idleFill);
+        tft.drawRoundRect(r.x, r.y, r.w, r.h, 3, focused ? 0xFFFF : sniffScale565(color, 2, 3));
+        tft.setTextColor(focused ? 0xFFFF : color, idleFill);
     }
     tft.setTextSize(FP);
     const int maxC = (r.w - 4) / LW;
@@ -332,21 +340,24 @@ void computeSnifferLayout(SnifferSession &s) {
 
     s.rects[SCTRL_EXIT] = {innerX + innerW - 28, headerY, 28, 16};
 
-    // Proportional 4-pill control bar (works cleanly in both 240px Portrait and 320px Landscape!)
+    // Proportional 5-pill control bar (works cleanly in both 240px Portrait and 320px Landscape!)
     const int gap = 2;
     const int rowY = headerY + 18;
     const int rowH = 21;
-    const int usable = innerW - 3 * gap;
-    const int wKey = (usable * 28) / 100;
-    const int wCh = (usable * 22) / 100;
-    const int wTamp = (usable * 26) / 100;
-    const int wPsk = usable - (wKey + wCh + wTamp);
+    const int usable = innerW - 4 * gap;
+    const int wKey = (usable * 22) / 100;
+    const int wCh = (usable * 15) / 100;
+    const int wBlue = (usable * 30) / 100;
+    const int wTamp = (usable * 19) / 100;
+    const int wPsk = usable - (wKey + wCh + wBlue + wTamp);
 
     int cx = innerX;
     s.rects[SCTRL_KEY] = {cx, rowY, wKey, rowH};
     cx += wKey + gap;
     s.rects[SCTRL_CHAN] = {cx, rowY, wCh, rowH};
     cx += wCh + gap;
+    s.rects[SCTRL_BLUE] = {cx, rowY, wBlue, rowH};
+    cx += wBlue + gap;
     s.rects[SCTRL_TAMPER] = {cx, rowY, wTamp, rowH};
     cx += wTamp + gap;
     s.rects[SCTRL_PSK] = {cx, rowY, wPsk, rowH};
@@ -431,6 +442,17 @@ void renderSnifferControls(const SnifferSession &s) {
         s.focusedCtrl == SCTRL_CHAN,
         false,
         pri
+    );
+    const BlueDefenseMode bMode = s.blueGuard.mode();
+    const uint16_t bCol = (bMode == BlueDefenseMode::STRICT_FULL)
+                              ? kColGreenOk
+                              : ((bMode == BlueDefenseMode::ANTI_REPLAY) ? kColCyanGuard : kColAmberLock);
+    drawSniffButton(
+        s.rects[SCTRL_BLUE],
+        blueDefenseShortLabel(bMode),
+        s.focusedCtrl == SCTRL_BLUE,
+        bMode != BlueDefenseMode::OPEN,
+        bCol
     );
     drawSniffButton(
         s.rects[SCTRL_TAMPER],
@@ -532,15 +554,31 @@ void renderSnifferBox(const SnifferSession &s) {
     }
     drawCompactRssiBar(rssiBarX, divY + 16, rssiBarW, rssiBarH, rx.rssi);
 
+    const bool tallBox = (s.boxH >= 130);
+    int curY = divY + 30;
     String hexLine = "HEX: " + String(rx.cipher_hex);
     tft.setTextColor(softCol, bg);
-    tft.drawString(clipStr(hexLine, maxC), innerX + 5, divY + 28, 1);
+    if (tallBox && static_cast<int>(hexLine.length()) > maxC && maxC > 6) {
+        tft.drawString(hexLine.substring(0, maxC), innerX + 5, curY, 1);
+        curY += 12;
+        tft.drawString(clipStr(hexLine.substring(maxC), maxC), innerX + 5, curY, 1);
+        curY += 15;
+    } else {
+        tft.drawString(clipStr(hexLine, maxC), innerX + 5, curY, 1);
+        curY += tallBox ? 16 : 12;
+    }
 
     String msgLine;
     uint16_t msgCol = softCol;
     if (rx.status == FrameDecryptStatus::LOCKED_NO_KEY) {
         msgLine = "MSG: <LOCKED - TAP KEY:ON>";
         msgCol = kColAmberLock;
+    } else if (rx.status == FrameDecryptStatus::REPLAY_BLOCKED) {
+        msgLine = "MSG: <DROPPED - REPLAY DETECTED>";
+        msgCol = kColRedAlert;
+    } else if (rx.status == FrameDecryptStatus::DOWNGRADE_BLOCKED) {
+        msgLine = "MSG: <DROPPED - POLICY VIOLATION>";
+        msgCol = kColRedAlert;
     } else if (rx.status == FrameDecryptStatus::TAG_INVALID) {
         msgLine = "MSG: <TAMPERED - TAG REJECTED>";
         msgCol = kColRedAlert;
@@ -552,14 +590,25 @@ void renderSnifferBox(const SnifferSession &s) {
         msgCol = isAuthenticatedDecryptOk(rx.status) ? kColGreenOk : kColorYellowSoft;
     }
     tft.setTextColor(msgCol, bg);
-    tft.drawString(clipStr(msgLine, maxC), innerX + 5, divY + 40, 1);
+    if (tallBox && static_cast<int>(msgLine.length()) > maxC && maxC > 6) {
+        tft.drawString(msgLine.substring(0, maxC), innerX + 5, curY, 1);
+        curY += 12;
+        tft.drawString(clipStr(msgLine.substring(maxC), maxC), innerX + 5, curY, 1);
+        curY += 14;
+    } else {
+        tft.drawString(clipStr(msgLine, maxC), innerX + 5, curY, 1);
+        curY += 14;
+    }
 
-    const int badgeY = divY + 54;
-    const int badgeH = (s.boxY + s.boxH - badgeY - 4 > 24) ? 22 : (s.boxY + s.boxH - badgeY - 4);
-    if (badgeH >= 14) {
+    const int badgeH = tallBox ? 24 : min(22, s.boxY + s.boxH - curY - 4);
+    const int badgeY = tallBox ? (s.boxY + s.boxH - badgeH - 5) : curY;
+    if (badgeH >= 14 && badgeY >= curY - 2) {
         const uint16_t bCol = statusBadgeColor(rx.status);
+        const uint16_t bBg = sniffScale565(bCol, 1, 10);
+        tft.fillRoundRect(innerX + 4, badgeY, innerW - 8, badgeH, 3, bBg);
+        tft.fillRect(innerX + 5, badgeY + 2, 3, badgeH - 4, bCol);
         tft.drawRoundRect(innerX + 4, badgeY, innerW - 8, badgeH, 3, bCol);
-        tft.setTextColor(bCol, bg);
+        tft.setTextColor(bCol, bBg);
         tft.drawCentreString(
             clipStr(decryptStatusToLabel(rx.status), maxC - 2),
             tftWidth / 2,
@@ -578,7 +627,12 @@ void redrawAllSniffer(const SnifferSession &s) {
     renderSnifferBox(s);
 }
 
-void decodeAndLogPacket(SnifferSession &s, const EyeRaQueuedPacket &pkt, bool writeSd) {
+void decodeAndLogPacket(
+    SnifferSession &s,
+    const EyeRaQueuedPacket &pkt,
+    bool writeSd,
+    bool liveCapture
+) {
     (void)decodeEyeRaWirePacket(
         pkt.wire_bytes,
         pkt.wire_len,
@@ -590,6 +644,17 @@ void decodeAndLogPacket(SnifferSession &s, const EyeRaQueuedPacket &pkt, bool wr
         pkt.channel,
         s.decoded
     );
+
+    if (liveCapture) {
+        (void)s.blueGuard.enforce(s.decoded, true);
+        recordArenaRx(s.decoded.status);
+    } else if (s.blueGuard.strictPolicyEnabled() &&
+               (s.decoded.status == FrameDecryptStatus::OK_PLAIN ||
+                s.decoded.status == FrameDecryptStatus::OK_WEAK_XOR)) {
+        s.decoded.tag_valid = false;
+        s.decoded.decrypted_text[0] = '\0';
+        s.decoded.status = FrameDecryptStatus::DOWNGRADE_BLOCKED;
+    }
 
     Serial.printf(
         "[EyeOfRa][CYD#3] seq=%u from=CYD#%u (%s) suite=%s key=%d status=%s msg=\"%s\"\n",
@@ -660,7 +725,7 @@ void runCyd3SnifferView(uint8_t &activeChannel) {
             sess->hasPacket = true;
             sess->showingTamperedSim = false;
             sess->lastShownIgnored = gSniffIgnoredTotal;
-            decodeAndLogPacket(*sess, sess->viewedPacket(), true);
+            decodeAndLogPacket(*sess, sess->viewedPacket(), true, true);
             gotNew = true;
         }
         if (gotNew) {
@@ -710,7 +775,7 @@ void runCyd3SnifferView(uint8_t &activeChannel) {
                 if (sess->historyOffset + 1 < sess->historyCount) {
                     ++sess->historyOffset;
                     sess->showingTamperedSim = false;
-                    decodeAndLogPacket(*sess, sess->viewedPacket(), false);
+                    decodeAndLogPacket(*sess, sess->viewedPacket(), false, false);
                     renderSnifferBox(*sess);
                 }
             } else {
@@ -722,7 +787,7 @@ void runCyd3SnifferView(uint8_t &activeChannel) {
                 if (sess->historyOffset > 0) {
                     --sess->historyOffset;
                     sess->showingTamperedSim = false;
-                    decodeAndLogPacket(*sess, sess->viewedPacket(), false);
+                    decodeAndLogPacket(*sess, sess->viewedPacket(), false, false);
                     renderSnifferBox(*sess);
                 }
             } else {
@@ -743,7 +808,7 @@ void runCyd3SnifferView(uint8_t &activeChannel) {
                     sess->showingTamperedSim = false;
                     if (sess->hasPacket) {
                         // Re-decode live on screen; if unlocking to KEY:ON, also save unlocked record to SD!
-                        decodeAndLogPacket(*sess, sess->viewedPacket(), sess->keyEnabled);
+                        decodeAndLogPacket(*sess, sess->viewedPacket(), sess->keyEnabled, false);
                     }
                     renderSnifferControls(*sess);
                     renderSnifferBox(*sess);
@@ -757,6 +822,16 @@ void runCyd3SnifferView(uint8_t &activeChannel) {
                     if (!sess->hasPacket) { renderSnifferBox(*sess); }
                     break;
 
+                case SCTRL_BLUE:
+                    sess->blueGuard.cycleMode();
+                    sess->showingTamperedSim = false;
+                    if (sess->hasPacket) {
+                        decodeAndLogPacket(*sess, sess->viewedPacket(), false, false);
+                    }
+                    renderSnifferControls(*sess);
+                    renderSnifferBox(*sess);
+                    break;
+
                 case SCTRL_TAMPER:
                     if (sess->hasPacket) {
                         sess->showingTamperedSim = !sess->showingTamperedSim;
@@ -768,10 +843,10 @@ void runCyd3SnifferView(uint8_t &activeChannel) {
                             }
                             const bool prevKey = sess->keyEnabled;
                             sess->keyEnabled = true; // Verify tag with key enabled to show TAG INVALID
-                            decodeAndLogPacket(*sess, sess->tamperedRaw, false);
+                            decodeAndLogPacket(*sess, sess->tamperedRaw, false, false);
                             sess->keyEnabled = prevKey;
                         } else {
-                            decodeAndLogPacket(*sess, sess->viewedPacket(), false);
+                            decodeAndLogPacket(*sess, sess->viewedPacket(), false, false);
                         }
                         renderSnifferControls(*sess);
                         renderSnifferBox(*sess);
@@ -787,7 +862,7 @@ void runCyd3SnifferView(uint8_t &activeChannel) {
                         setLabPassphrase(edited.c_str());
                         sess->showingTamperedSim = false;
                         if (sess->hasPacket) {
-                            decodeAndLogPacket(*sess, sess->viewedPacket(), false);
+                            decodeAndLogPacket(*sess, sess->viewedPacket(), false, false);
                         }
                     }
                     touchPoint.pressed = false;

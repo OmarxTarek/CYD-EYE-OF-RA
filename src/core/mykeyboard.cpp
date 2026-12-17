@@ -599,215 +599,146 @@ String generalKeyboard(
         if (redraw) {
             String visible_text =
                 mask_input && !show_password ? repeatString(current_text.length(), "*") : current_text;
+            const uint16_t pri = bruceConfig.priColor;
+            const uint16_t sec = bruceConfig.secColor;
+            const uint16_t bg = bruceConfig.bgColor;
+            auto kbScale565 = [](uint16_t c, uint8_t num, uint8_t den) -> uint16_t {
+                uint16_t r = (((c >> 11) & 0x1F) * num) / den;
+                uint16_t g = (((c >> 5) & 0x3F) * num) / den;
+                uint16_t b = ((c & 0x1F) * num) / den;
+                return static_cast<uint16_t>((r << 11) | (g << 5) | b);
+            };
+            const uint16_t capBg = kbScale565(pri, 1, 18);
+            const uint16_t capEdge = kbScale565(pri, 1, 5);
+            const uint16_t selCapBg = kbScale565(pri, 1, 6);
+            const uint16_t inputBg = kbScale565(pri, 1, 18);
+            const uint16_t escCol = 0xE328;
+            const uint16_t escBg = 0x1800;
+
             // setup
             tft.setCursor(0, 0);
-            tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor), bruceConfig.bgColor);
+            tft.setTextColor(sec, bg);
             tft.setTextSize(FM);
 
-            // Draw the top row buttons_strings
+            // Draw the top row action keycaps (Eye of Ra tactical style)
             if (y < 0 || old_y < 0 || caps != last_caps || direction != last_dir) {
                 last_caps = caps;
                 last_dir = direction;
-                tft.fillRect(0, 1, tftWidth, KBLH + 2, bruceConfig.bgColor);
-                // Draw the buttons_strings borders
-                for (int i = 0; i < buttons_number; ++i) {
-                    tft.drawRect(
-                        btns_layout[i][0],
-                        2,
-                        btns_layout[i][1],
-                        KBLH,
-                        getComplementaryColor2(bruceConfig.bgColor)
-                    );
-                }
+                tft.fillRect(0, 1, tftWidth, KBLH + 3, bg);
 
-                tft.drawRect(3, textbox_y, tftWidth - 3, KBLH, bruceConfig.priColor); // typed string border
+                auto drawActionBtn = [&](int idx, const char *lbl, uint16_t fill, uint16_t edge, uint16_t fg, bool smallTxt = false) {
+                    const int bx = btns_layout[idx][0];
+                    const int bw = btns_layout[idx][1];
+                    tft.fillRoundRect(bx, 2, bw, KBLH, 3, fill);
+                    tft.drawRoundRect(bx, 2, bw, KBLH, 3, edge);
+                    tft.setTextSize(smallTxt ? FP : FM);
+                    tft.setTextColor(fg, fill);
+                    tft.drawCentreString(lbl, bx + bw / 2, 2 + (KBLH - LH * (smallTxt ? FP : FM)) / 2, 1);
+                };
 
-                /* Highlight the corresponding button when the user cursor is over it */
-                // OK
-                if (x == 0 && y == -1) {
-                    tft.setTextColor(bruceConfig.bgColor, getComplementaryColor2(bruceConfig.bgColor));
-                    tft.fillRect(
-                        btns_layout[0][0],
-                        2,
-                        btns_layout[0][1],
-                        KBLH,
-                        getComplementaryColor2(bruceConfig.bgColor)
-                    );
-                } else tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor), bruceConfig.bgColor);
-                tft.drawString("Ok", btns_layout[0][2], top_button_text_y);
+                // OK (stealth smoked accent fill + crisp border — zero glare)
+                const bool okSel = (x == 0 && y == -1);
+                drawActionBtn(0, "OK", selCapBg, okSel ? TFT_WHITE : pri, okSel ? TFT_WHITE : pri);
                 // CAP
-                if (x == 1 && y == -1) {
-                    tft.setTextColor(bruceConfig.bgColor, getComplementaryColor2(bruceConfig.bgColor));
-                    tft.fillRect(
-                        btns_layout[1][0],
-                        2,
-                        btns_layout[1][1],
-                        KBLH,
-                        getComplementaryColor2(bruceConfig.bgColor)
-                    );
-                } else if (caps) {
-                    tft.fillRect(btns_layout[1][0], 2, btns_layout[1][1], KBLH, TFT_DARKGREY);
-                    tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor), TFT_DARKGREY);
-                } else tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor), bruceConfig.bgColor);
-                tft.drawString(caps ? "ab" : "A@", btns_layout[1][2], top_button_text_y);
+                const bool capSel = (x == 1 && y == -1);
+                drawActionBtn(
+                    1,
+                    caps ? "ab" : "A@",
+                    (capSel || caps) ? selCapBg : capBg,
+                    capSel ? TFT_WHITE : (caps ? pri : capEdge),
+                    (capSel || caps) ? pri : sec
+                );
                 // DEL
-                if (x == 2 && y == -1) {
-                    tft.setTextColor(bruceConfig.bgColor, getComplementaryColor2(bruceConfig.bgColor));
-                    tft.fillRect(
-                        btns_layout[2][0],
-                        2,
-                        btns_layout[2][1],
-                        KBLH,
-                        getComplementaryColor2(bruceConfig.bgColor)
-                    );
-                } else tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor), bruceConfig.bgColor);
-                tft.drawString("<-", btns_layout[2][2], top_button_text_y);
+                const bool delSel = (x == 2 && y == -1);
+                drawActionBtn(2, "<-", delSel ? 0x3800 : escBg, delSel ? TFT_WHITE : escCol, escCol);
                 // SPACE
-                if (x == 3 && y == -1) {
-                    tft.setTextColor(bruceConfig.bgColor, getComplementaryColor2(bruceConfig.bgColor));
-                    tft.fillRect(
-                        btns_layout[3][0],
-                        2,
-                        btns_layout[3][1],
-                        KBLH,
-                        getComplementaryColor2(bruceConfig.bgColor)
-                    );
-                } else tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor), bruceConfig.bgColor);
-                tft.drawString("_", btns_layout[3][2], top_button_text_y);
-                // BACK
-                if (x == 4 && y == -1) {
-                    tft.setTextColor(bruceConfig.bgColor, getComplementaryColor2(bruceConfig.bgColor));
-                    tft.fillRect(
-                        btns_layout[4][0],
-                        2,
-                        btns_layout[4][1],
-                        KBLH,
-                        getComplementaryColor2(bruceConfig.bgColor)
-                    );
-                } else tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor), bruceConfig.bgColor);
-                tft.drawString("Ex", btns_layout[4][2], top_button_text_y);
+                const bool spSel = (x == 3 && y == -1);
+                drawActionBtn(3, "_", spSel ? selCapBg : capBg, spSel ? TFT_WHITE : capEdge, spSel ? pri : sec);
+                // ESC / BACK
+                const bool exSel = (x == 4 && y == -1);
+                drawActionBtn(4, "Ex", exSel ? 0x3800 : escBg, exSel ? TFT_WHITE : escCol, escCol);
 #if HAS_1_BUTTON
-                // DIRECTION
-                if (x == 5 && y == -1) {
-                    tft.setTextColor(bruceConfig.bgColor, getComplementaryColor2(bruceConfig.bgColor));
-                    tft.fillRect(
-                        btns_layout[5][0],
-                        2,
-                        btns_layout[5][1],
-                        KBLH,
-                        getComplementaryColor2(bruceConfig.bgColor)
-                    );
-                } else if (!direction) {
-                    tft.fillRect(btns_layout[5][0], 2, btns_layout[5][1], KBLH, TFT_DARKGREY);
-                    tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor), TFT_DARKGREY);
-                } else tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor), bruceConfig.bgColor);
-                tft.drawString(direction ? "R/D" : "L/U", btns_layout[5][2], top_button_text_y);
+                const bool dirSel = (x == 5 && y == -1);
+                drawActionBtn(
+                    5,
+                    direction ? "R/D" : "L/U",
+                    dirSel ? pri : (!direction ? capEdge : capBg),
+                    dirSel ? TFT_WHITE : capEdge,
+                    dirSel ? bg : sec
+                );
 #endif
                 if (password_toggle) {
-                    bool highlighted = (x == password_button && y == -1);
-                    uint16_t fg = getComplementaryColor2(bruceConfig.bgColor);
-                    if (highlighted)
-                        tft.fillRect(
-                            btns_layout[password_button][0], 2, btns_layout[password_button][1], KBLH, fg
-                        );
-                    tft.setTextColor(
-                        highlighted ? bruceConfig.bgColor : fg, highlighted ? fg : bruceConfig.bgColor
-                    );
-                    tft.setTextSize(FP);
-                    tft.drawCentreString(
+                    const bool hi = (x == password_button && y == -1);
+                    drawActionBtn(
+                        password_button,
                         show_password ? "Hide" : "Show",
-                        btns_layout[password_button][0] + btns_layout[password_button][1] / 2,
-                        2 + (KBLH - LH * FP) / 2,
-                        1
+                        hi ? pri : capBg,
+                        hi ? TFT_WHITE : capEdge,
+                        hi ? bg : pri,
+                        true
                     );
-                    tft.setTextSize(FM);
                 }
+                tft.setTextSize(FM);
             }
 
-            // Prints the chars counter
+            // Prints the chars counter + prompt title cleanly on obsidian background
             tft.setTextSize(FP);
-            tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor), bruceConfig.bgColor);
             String chars_counter = String(current_text.length()) + "/" + String(max_size);
-            tft.fillRect(
-                tftWidth - ((chars_counter.length() * LW * FP) + 2 * BORDER_PAD_X),
-                counter_y,
-                (chars_counter.length() * LW * FP) + 2 * BORDER_PAD_X,
-                LH * FP,
-                bruceConfig.bgColor
-            ); // clear previous text
+            tft.fillRect(0, counter_y, tftWidth, LH * FP + 1, bg);
+            tft.setTextColor(pri, bg);
             tft.drawString(
-                chars_counter, tftWidth - ((chars_counter.length() * LW * FP) + BORDER_PAD_X), counter_y
+                textbox_title.substring(0, max_FP_size - chars_counter.length() - 1), 4, counter_y, 1
             );
+            tft.setTextColor(sec, bg);
+            tft.drawRightString(chars_counter, tftWidth - 4, counter_y, 1);
 
-            // Prints the title of the textbox, it should report what the user has to write in it
-            tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor), 0x5AAB);
-            tft.drawString(
-                textbox_title.substring(0, max_FP_size - chars_counter.length() - 1), 3, counter_y
-            );
-
-            // Drawing the textbox and the currently typed string
+            // Drawing the obsidian rounded input box and currently typed string
             tft.setTextSize(FM);
-            // reset the text box if needed
-            if (current_text.length() == (max_FM_size) || current_text.length() == (max_FM_size + 1) ||
-                current_text.length() == (max_FP_size) || current_text.length() == (max_FP_size + 1))
-                tft.fillRect(3, textbox_y, tftWidth - 3, KBLH, bruceConfig.bgColor);
-            // Clear all old glyphs when toggling visibility or deleting text.
-            if (mask_input) tft.fillRect(4, textbox_y + 1, tftWidth - 5, KBLH - 2, bruceConfig.bgColor);
-            // write the text
-            tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor));
+            tft.fillRoundRect(3, textbox_y, tftWidth - 6, KBLH, 3, inputBg);
+            tft.drawRoundRect(3, textbox_y, tftWidth - 6, KBLH, 3, pri);
+            tft.setTextColor(TFT_WHITE, inputBg);
 
-            if (current_text.length() >
-                max_FM_size) { // if the text is too long, we try to set the smaller font
+            if (current_text.length() > max_FM_size) {
                 tft.setTextSize(FP);
-
-                if (current_text.length() >
-                    max_FP_size) { // if its still too long, we divide it into two lines
-                    tft.drawString(visible_text.substring(0, max_FP_size), 5, textbox_text_y);
+                if (current_text.length() > max_FP_size) {
+                    tft.drawString(visible_text.substring(0, max_FP_size), 6, textbox_text_y);
                     tft.drawString(
                         visible_text.substring(max_FP_size, current_text.length()),
-                        5,
+                        6,
                         textbox_text_y + LH * FP
                     );
                 } else {
-                    tft.drawString(visible_text, 5, textbox_text_y);
+                    tft.drawString(visible_text, 6, textbox_text_y);
                 }
             } else {
-                // else if it fits, just draw the text
-                tft.drawString(visible_text, 5, textbox_text_y);
+                tft.drawString(visible_text, 6, textbox_text_y);
             }
-            // Draw the textbox border again(?)
-            tft.drawRect(3, textbox_y, tftWidth - 3, KBLH, bruceConfig.priColor); // typed string border
 
-            tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor), bruceConfig.bgColor);
             tft.setTextSize(FM);
 
-            // Draw the actual keyboard
+            // Draw the tactical obsidian character keycaps
             for (int i = 0; i < KeyboardHeight; i++) {
                 for (int j = 0; j < KeyboardWidth; j++) {
-                    // key coordinates
+                    const char ch = caps ? keys[i][j][1] : keys[i][j][0];
                     int key_x = j * key_width;
                     int key_y = i * key_height + keyboard_start_y;
-
-                    // Use the previous coordinates to redraw only the previous letter
-                    if (old_x == j && old_y == i) {
-                        tft.setTextColor(~bruceConfig.bgColor, bruceConfig.bgColor);
-                        tft.fillRect(key_x, key_y, key_width, key_height, bruceConfig.bgColor);
+                    if (ch == '\0') {
+                        tft.fillRect(key_x, key_y, key_width, key_height, bg);
+                        continue;
                     }
-                    // If selected, highlight it by changing font color and filling the back rectangle
-                    if (x == j && y == i) {
-                        tft.setTextColor(bruceConfig.bgColor, ~bruceConfig.bgColor);
-                        tft.fillRect(key_x, key_y, key_width, key_height, ~bruceConfig.bgColor);
-                    }
+                    const bool isSel = (x == j && y == i);
+                    const uint16_t kFill = isSel ? selCapBg : capBg;
+                    const uint16_t kEdge = isSel ? pri : capEdge;
+                    const uint16_t kFg = isSel ? pri : TFT_WHITE;
 
-                    // Print the letters
-                    if (!caps)
-                        tft.drawString(String(keys[i][j][0]), key_x + text_offset_x, key_y + text_offset_y);
-                    else tft.drawString(String(keys[i][j][1]), key_x + text_offset_x, key_y + text_offset_y);
-
-                    // Return colors to normal to print the other letters
-                    if (x == j && y == i) { tft.setTextColor(~bruceConfig.bgColor, bruceConfig.bgColor); }
+                    tft.fillRoundRect(key_x + 1, key_y + 1, key_width - 2, key_height - 2, 3, kFill);
+                    tft.drawRoundRect(key_x + 1, key_y + 1, key_width - 2, key_height - 2, 3, kEdge);
+                    tft.setTextColor(kFg, kFill);
+                    char s[2] = {ch, '\0'};
+                    tft.drawString(s, key_x + text_offset_x, key_y + text_offset_y);
                 }
             }
+            tft.setTextColor(sec, bg);
             // backup key coordinates
             old_x = x;
             old_y = y;

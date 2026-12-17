@@ -70,6 +70,7 @@ JsonDocument BruceConfig::toJson() const {
     setting["colorInverted"] = colorInverted;
     setting["mainMenuStyle"] = mainMenuStyle;
     setting["eyeOfRaUiVersion"] = eyeOfRaUiVersion;
+    setting["stealthMode"] = stealthMode;
     setting["boardTag"] = boardTag;
 
     setting["badUSBBLEKeyboardLayout"] = badUSBBLEKeyboardLayout;
@@ -102,8 +103,13 @@ void BruceConfig::fromFile(bool checkFS) {
     }
 
     if (!fs->exists(filepath)) {
-        log_i("Config file not found. Creating default config");
-        return saveFile();
+        if (fs->exists("/bruce.conf")) {
+            log_i("Migrating legacy /bruce.conf to /eyeofra.conf");
+            fs->rename("/bruce.conf", filepath);
+        } else {
+            log_i("Config file not found. Creating default config");
+            return saveFile();
+        }
     }
 
     File file;
@@ -399,6 +405,9 @@ void BruceConfig::fromFile(bool checkFS) {
         boardTag = setting["boardTag"].as<String>();
         if (boardTag.length() > 14) { boardTag = boardTag.substring(0, 14); }
     }
+    if (!setting["stealthMode"].isNull()) {
+        stealthMode = setting["stealthMode"].as<bool>();
+    }
 
     if (!setting["badUSBBLEKeyboardLayout"].isNull()) {
         badUSBBLEKeyboardLayout = setting["badUSBBLEKeyboardLayout"].as<int>();
@@ -473,10 +482,25 @@ void BruceConfig::fromFile(bool checkFS) {
             qrCodes = {
                 {"EyeOfRa Repo", "https://github.com/OmarxTarek/CYD-EYE-OF-RA"},
                 {"EyeOfRa AP",   "WIFI:T:WPA;S:EyeOfRaLab;P:eyeofralab;;"},
-                {"AXIS Lab",     "EYE OF RA - AUTHORIZED LAB USE ONLY"},
             };
         }
         eyeOfRaUiVersion = 2;
+        count++;
+    }
+    // Strip legacy "AXIS Lab" QR entry if present in a previously saved /eyeofra.conf
+    for (auto it = qrCodes.begin(); it != qrCodes.end();) {
+        if (it->menuName == "AXIS Lab") {
+            it = qrCodes.erase(it);
+            count++;
+        } else {
+            ++it;
+        }
+    }
+    if (loadedUiVersion < 3) {
+        mainMenuStyle = MAIN_MENU_DOCK;
+        if (bright >= 95) bright = 75;
+        eyeOfRaUiVersion = 3;
+        upgradedToPortraitV3 = true;
         count++;
     } else {
         eyeOfRaUiVersion = loadedUiVersion;
@@ -845,8 +869,8 @@ void BruceConfig::setMainMenuStyle(int value) {
 }
 
 void BruceConfig::validateMainMenuStyle() {
-    if (mainMenuStyle < MAIN_MENU_CAROUSEL || mainMenuStyle > MAIN_MENU_SPLIT_DECK)
-        mainMenuStyle = MAIN_MENU_GRID;
+    if (mainMenuStyle < MAIN_MENU_CAROUSEL || mainMenuStyle > MAIN_MENU_DOCK)
+        mainMenuStyle = MAIN_MENU_DOCK;
 }
 
 void BruceConfig::setBoardTag(const String &value) {
