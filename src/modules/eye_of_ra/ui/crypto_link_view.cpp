@@ -19,6 +19,8 @@ namespace {
 constexpr uint16_t kColorGreenOk = 0x07E0;
 constexpr uint16_t kColorAmberLock = 0xFD20;
 constexpr uint16_t kColorRedAlert = 0xF800;
+constexpr uint32_t kAutoTxIntervalMs = 3000;
+constexpr uint32_t kActivityFlashMs = 260;
 
 uint16_t trxScale565(uint16_t c, uint8_t num, uint8_t den) {
     uint16_t r = (((c >> 11) & 0x1F) * num) / den;
@@ -61,9 +63,10 @@ enum ControlId : int {
     CTRL_MSG = 4,
     CTRL_EDIT = 5,
     CTRL_TAMPER = 6,
-    CTRL_SEND = 7,
-    CTRL_EXIT = 8,
-    CTRL_COUNT = 9,
+    CTRL_AUTO_TX = 7,
+    CTRL_SEND = 8,
+    CTRL_EXIT = 9,
+    CTRL_COUNT = 10,
 };
 
 const char *shortSuiteLabel(CipherSuite s) {
@@ -123,6 +126,12 @@ struct ViewState {
     size_t presetIdx = 0;
     int focusedCtrl = CTRL_SEND;
 
+    bool autoTxEnabled = false;
+    uint32_t lastAutoTxMs = 0;
+    uint32_t txFlashUntilMs = 0;
+    uint32_t rxFlashUntilMs = 0;
+    uint8_t lastDotMask = 0;
+
     bool hasTx = false;
     uint16_t lastTxSeq = 0;
     CipherSuite lastTxSuite = CipherSuite::AES_256_GCM;
@@ -134,6 +143,41 @@ struct ViewState {
     EyeRaCaptureRecord lastRx = {};
 };
 
+uint8_t computeActivityDotMask(const ViewState &st, uint32_t nowMs) {
+    uint8_t mask = 0;
+    if (st.txFlashUntilMs != 0 && static_cast<int32_t>(nowMs - st.txFlashUntilMs) < 0) { mask |= 0x01u; }
+    if (st.rxFlashUntilMs != 0 && static_cast<int32_t>(nowMs - st.rxFlashUntilMs) < 0) { mask |= 0x02u; }
+    return mask;
+}
+
+void renderActivityDots(uint8_t dotMask) {
+    const uint16_t pri = bruceConfig.priColor;
+    const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 4;
+    const int innerW = tftWidth - 2 * innerX;
+    const int headerY = STATUS_BAR_HEIGHT + 1;
+    const uint16_t hdrBg = trxScale565(pri, 1, 8);
+    const uint16_t dimRing = trxScale565(pri, 3, 10);
+
+    // Two compact 3px LED dots on the right of the header bar: left = TX, right = RX
+    const int rxDotX = innerX + innerW - 32 - 7;
+    const int txDotX = rxDotX - 10;
+    const int dotY = headerY + 8;
+
+    tft.fillRect(txDotX - 4, headerY + 2, 20, 12, hdrBg);
+    if ((dotMask & 0x01u) != 0) {
+        tft.fillCircle(txDotX, dotY, 3, kColorAmberLock);
+        tft.drawCircle(txDotX, dotY, 4, 0xFFFF);
+    } else {
+        tft.drawCircle(txDotX, dotY, 3, dimRing);
+    }
+    if ((dotMask & 0x02u) != 0) {
+        tft.fillCircle(rxDotX, dotY, 3, kColorGreenOk);
+        tft.drawCircle(rxDotX, dotY, 4, 0xFFFF);
+    } else {
+        tft.drawCircle(rxDotX, dotY, 3, dimRing);
+    }
+}
+
 void computeLayout(TouchRect outRects[CTRL_COUNT], int &outBoxY, int &outBoxH) {
     const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 4;
     const int innerW = tftWidth - 2 * innerX;
@@ -142,10 +186,10 @@ void computeLayout(TouchRect outRects[CTRL_COUNT], int &outBoxY, int &outBoxH) {
     // Top-right [X] button inside header bar
     outRects[CTRL_EXIT] = {innerX + innerW - 30, headerY, 30, 16};
 
-    // Row 1: [CYD#1] [AES-GCM] [KEY:ON] [SELF+OTA] — proportional widths fit both 240px and 320px!
+    // Row 1: [CYD#1] [AES-GCM] [KEY:ON] [SELF+OTA] — proportional widths fit both 240px and 320px
     const int gap = 2;
     const int row1Y = headerY + 18;
-    const int row1H = 20;
+    const int row1H = 18;
     const int usable1 = innerW - 3 * gap;
     const int w0 = (usable1 * 21) / 100;
     const int w1 = (usable1 * 27) / 100;
@@ -160,24 +204,30 @@ void computeLayout(TouchRect outRects[CTRL_COUNT], int &outBoxY, int &outBoxH) {
     cx += w2 + gap;
     outRects[CTRL_LOOP] = {cx, row1Y, w3, row1H};
 
-    // Row 2: [MSG: ...] [EDIT] [TAMP:0] [SEND >>] — proportional widths fit both 240px and 320px!
+    // Row 2: [>MSG] [EDIT] [TAMP:0]
     const int row2Y = row1Y + row1H + 3;
-    const int row2H = 21;
-    const int usable2 = innerW - 3 * gap;
-    const int w5 = (usable2 * 16) / 100;
-    const int w6 = (usable2 * 22) / 100;
-    const int w7 = (usable2 * 24) / 100;
-    const int w4 = usable2 - (w5 + w6 + w7);
+    const int row2H = 18;
+    const int usable2 = innerW - 2 * gap;
+    const int wEdit = (usable2 * 20) / 100;
+    const int wTamp = (usable2 * 26) / 100;
+    const int wMsg = usable2 - (wEdit + wTamp);
     cx = innerX;
-    outRects[CTRL_MSG] = {cx, row2Y, w4, row2H};
-    cx += w4 + gap;
-    outRects[CTRL_EDIT] = {cx, row2Y, w5, row2H};
-    cx += w5 + gap;
-    outRects[CTRL_TAMPER] = {cx, row2Y, w6, row2H};
-    cx += w6 + gap;
-    outRects[CTRL_SEND] = {cx, row2Y, w7, row2H};
+    outRects[CTRL_MSG] = {cx, row2Y, wMsg, row2H};
+    cx += wMsg + gap;
+    outRects[CTRL_EDIT] = {cx, row2Y, wEdit, row2H};
+    cx += wEdit + gap;
+    outRects[CTRL_TAMPER] = {cx, row2Y, wTamp, row2H};
 
-    outBoxY = row2Y + row2H + 4;
+    // Row 3: [AUTO-TX:OFF / 3s] [SEND >>] — two wide, exhibition-friendly touch pills
+    const int row3Y = row2Y + row2H + 3;
+    const int row3H = 19;
+    const int usable3 = innerW - gap;
+    const int wAuto = usable3 / 2;
+    const int wSend = usable3 - wAuto;
+    outRects[CTRL_AUTO_TX] = {innerX, row3Y, wAuto, row3H};
+    outRects[CTRL_SEND] = {innerX + wAuto + gap, row3Y, wSend, row3H};
+
+    outBoxY = row3Y + row3H + 3;
     outBoxH = tftHeight - BORDER_OFFSET_FROM_SCREEN_EDGE - 3 - outBoxY;
 }
 
@@ -191,6 +241,7 @@ void renderHeaderAndControls(
     const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 4;
     const int innerW = tftWidth - 2 * innerX;
     const int headerY = STATUS_BAR_HEIGHT + 1;
+    const int hdrMaxChars = (innerW - 58) / LW;
 
     // Header bar (tinted dynamically to active CYD UI color)
     const uint16_t hdrBg = trxScale565(pri, 1, 8);
@@ -199,7 +250,8 @@ void renderHeaderAndControls(
     tft.setTextColor(pri, hdrBg);
     String title = "TX+RX CH" + String(trx.channel()) + " | TX:" + String(trx.txCount()) +
                    " RX:" + String(trx.rxCount());
-    tft.drawString(title, innerX + 4, headerY + 4, 1);
+    tft.drawString(truncateText(title, hdrMaxChars), innerX + 4, headerY + 4, 1);
+    renderActivityDots(st.lastDotMask);
 
     drawPillButton(
         rects[CTRL_EXIT], "X", st.focusedCtrl == CTRL_EXIT, false, kColorRedAlert
@@ -256,6 +308,13 @@ void renderHeaderAndControls(
         trx.tamperEnabled() ? kColorRedAlert : sec
     );
     drawPillButton(
+        rects[CTRL_AUTO_TX],
+        st.autoTxEnabled ? "AUTO-TX:3s" : "AUTO-TX:OFF",
+        st.focusedCtrl == CTRL_AUTO_TX,
+        st.autoTxEnabled,
+        st.autoTxEnabled ? kColorGreenOk : sec
+    );
+    drawPillButton(
         rects[CTRL_SEND],
         "SEND >>",
         st.focusedCtrl == CTRL_SEND,
@@ -294,14 +353,24 @@ void renderTelemetryBox(const ViewState &st, int boxY, int boxH) {
     }
     tft.drawString(truncateText(txLine, maxLineChars), innerX + 5, boxY + 4, 1);
 
-    const int divY = boxY + 15;
+    const int divY = boxY + 14;
     tft.drawFastHLine(innerX + 3, divY, innerW - 6, boxBorder);
 
     // 2. Live RX panel
     if (!st.hasRx) {
         tft.setTextColor(sec, bg);
-        tft.drawCentreString("RX < Listening on ESP-NOW (0x5241)...", tftWidth / 2, divY + 16, 1);
-        tft.drawCentreString("SELF+OTA receives your own TX + other CYDs", tftWidth / 2, divY + 30, 1);
+        tft.drawCentreString(
+            truncateText("RX < Listening on ESP-NOW (0x5241)...", maxLineChars),
+            tftWidth / 2,
+            divY + 12,
+            1
+        );
+        tft.drawCentreString(
+            truncateText("SELF+OTA receives your TX + other CYDs", maxLineChars),
+            tftWidth / 2,
+            divY + 26,
+            1
+        );
         return;
     }
 
@@ -315,7 +384,7 @@ void renderTelemetryBox(const ViewState &st, int boxY, int boxH) {
     // Raw ciphertext hex line
     String hexLine = "HEX: " + String(rx.cipher_hex);
     tft.setTextColor(sec, bg);
-    tft.drawString(truncateText(hexLine, maxLineChars), innerX + 5, divY + 17, 1);
+    tft.drawString(truncateText(hexLine, maxLineChars), innerX + 5, divY + 15, 1);
 
     // Decrypted plaintext or lockout message
     String txtLine;
@@ -334,17 +403,18 @@ void renderTelemetryBox(const ViewState &st, int boxY, int boxH) {
         txtColor = isAuthenticatedDecryptOk(rx.status) ? kColorGreenOk : softCol;
     }
     tft.setTextColor(txtColor, bg);
-    tft.drawString(truncateText(txtLine, maxLineChars), innerX + 5, divY + 30, 1);
+    tft.drawString(truncateText(txtLine, maxLineChars), innerX + 5, divY + 26, 1);
 
     // Bottom status badge inside box
-    const int badgeY = divY + 44;
-    const int badgeH = boxY + boxH - badgeY - 4;
-    if (badgeH >= 16) {
+    const int badgeY = divY + 38;
+    const int availBadgeH = boxY + boxH - badgeY - 4;
+    const int badgeH = (availBadgeH > 22) ? 22 : availBadgeH;
+    if (badgeH >= 14) {
         const uint16_t bCol = badgeColorForStatus(rx.status);
         tft.drawRoundRect(innerX + 4, badgeY, innerW - 8, badgeH, 3, bCol);
         tft.setTextColor(bCol, bg);
         tft.drawCentreString(
-            decryptStatusToLabel(rx.status),
+            truncateText(decryptStatusToLabel(rx.status), maxLineChars - 2),
             tftWidth / 2,
             badgeY + (badgeH - 8) / 2,
             1
@@ -408,8 +478,28 @@ void runCryptoLinkTransceiverView(uint8_t initialNodeId, uint8_t channel) {
     touchPoint.pressed = false;
     check(AnyKeyPress);
 
+    auto transmitCurrentMsg = [&]() {
+        size_t sentBytes = 0;
+        const bool wasTampered = trx.tamperEnabled();
+        if (trx.sendMessage(st.currentMsg.c_str(), sentBytes)) {
+            const uint32_t txNow = millis();
+            st.hasTx = true;
+            st.lastTxSeq = trx.lastTxSeq();
+            st.lastTxSuite = trx.suite();
+            st.lastTxWireBytes = sentBytes;
+            st.lastTxTampered = wasTampered;
+            st.txFlashUntilMs = txNow + kActivityFlashMs;
+            st.lastAutoTxMs = txNow;
+            st.lastDotMask = computeActivityDotMask(st, txNow);
+        }
+        renderHeaderAndControls(trx, st, rects);
+        renderTelemetryBox(st, boxY, boxH);
+    };
+
     bool running = true;
     while (running && !returnToMenu) {
+        const uint32_t nowMs = millis();
+
         // 1. Poll live incoming RX queue (from other CYDs over ESP-NOW or same-CYD loopback)
         bool wasSelf = false;
         bool gotPacket = false;
@@ -420,13 +510,28 @@ void runCryptoLinkTransceiverView(uint8_t initialNodeId, uint8_t channel) {
             gotPacket = true;
         }
         if (gotPacket) {
+            const uint32_t rxNow = millis();
+            st.rxFlashUntilMs = rxNow + kActivityFlashMs;
+            st.lastDotMask = computeActivityDotMask(st, rxNow);
             renderHeaderAndControls(trx, st, rects);
             renderTelemetryBox(st, boxY, boxH);
         }
 
+        // 2. Continuous exhibition demo [AUTO-TX] timer (1 demo frame every 3s)
+        if (st.autoTxEnabled && (nowMs - st.lastAutoTxMs >= kAutoTxIntervalMs)) {
+            transmitCurrentMsg();
+        }
+
+        // 3. Expire header TX/RX activity flash dots cleanly without redrawing the full screen
+        const uint8_t curDotMask = computeActivityDotMask(st, millis());
+        if (curDotMask != st.lastDotMask) {
+            st.lastDotMask = curDotMask;
+            renderActivityDots(curDotMask);
+        }
+
         int triggeredCtrl = -1;
 
-        // 2. Direct touchscreen hit-testing on all 9 controls
+        // 4. Direct touchscreen hit-testing on all controls
         if (touchPoint.pressed) {
             const int tx = touchPoint.x;
             const int ty = touchPoint.y;
@@ -443,7 +548,7 @@ void runCryptoLinkTransceiverView(uint8_t initialNodeId, uint8_t channel) {
             }
         }
 
-        // 3. Hardware / TouchFooter Prev-Sel-Next navigation fallback
+        // 5. Hardware / TouchFooter Prev-Sel-Next navigation fallback
         if (check(NextPress)) {
             st.focusedCtrl = (st.focusedCtrl + 1) % CTRL_COUNT;
             renderHeaderAndControls(trx, st, rects);
@@ -456,7 +561,7 @@ void runCryptoLinkTransceiverView(uint8_t initialNodeId, uint8_t channel) {
             running = false;
         }
 
-        // 4. Execute triggered control action
+        // 6. Execute triggered control action
         if (triggeredCtrl >= 0) {
             switch (triggeredCtrl) {
                 case CTRL_NODE:
@@ -494,6 +599,7 @@ void runCryptoLinkTransceiverView(uint8_t initialNodeId, uint8_t channel) {
 #endif
                     edited.trim();
                     if (edited.length() > 0) { st.currentMsg = edited; }
+                    st.lastAutoTxMs = millis();
                     touchPoint.pressed = false;
                     check(AnyKeyPress);
                     redrawFullScreen(trx, st, rects, boxY, boxH);
@@ -505,20 +611,18 @@ void runCryptoLinkTransceiverView(uint8_t initialNodeId, uint8_t channel) {
                     renderHeaderAndControls(trx, st, rects);
                     break;
 
-                case CTRL_SEND: {
-                    size_t sentBytes = 0;
-                    const bool wasTampered = trx.tamperEnabled();
-                    if (trx.sendMessage(st.currentMsg.c_str(), sentBytes)) {
-                        st.hasTx = true;
-                        st.lastTxSeq = trx.lastTxSeq();
-                        st.lastTxSuite = trx.suite();
-                        st.lastTxWireBytes = sentBytes;
-                        st.lastTxTampered = wasTampered;
+                case CTRL_AUTO_TX:
+                    st.autoTxEnabled = !st.autoTxEnabled;
+                    if (st.autoTxEnabled) {
+                        transmitCurrentMsg();
+                    } else {
+                        renderHeaderAndControls(trx, st, rects);
                     }
-                    renderHeaderAndControls(trx, st, rects);
-                    renderTelemetryBox(st, boxY, boxH);
                     break;
-                }
+
+                case CTRL_SEND:
+                    transmitCurrentMsg();
+                    break;
 
                 case CTRL_EXIT:
                     running = false;

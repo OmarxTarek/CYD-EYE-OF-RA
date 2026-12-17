@@ -7,9 +7,11 @@
 #include "core/utils.h"
 #include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
+#include "modules/ble/ble_common.h"
 #include "modules/wifi/sniffer.h"
 #include "scan_hosts.h"
 #include "wifi_atks.h"
+#include <array>
 #include <esp_wifi.h>
 #include <esp_wifi_types.h>
 #include <globals.h>
@@ -56,7 +58,59 @@ static std::vector<APInfo> sameSSID_APs;
 
 static std::vector<Host> detectedClients;
 static uint8_t scanTargetBSSID[6];
-static bool clientScanActive = false;
+static volatile bool clientScanActive = false;
+
+struct RawClientEntry {
+    uint8_t mac[6];
+    int8_t rssi;
+};
+static constexpr uint8_t kMaxRawClients = 32;
+static RawClientEntry s_rawClients[kMaxRawClients];
+static volatile uint8_t s_rawClientCount = 0;
+
+static String clipDeauthLine(const String &s, int maxChars) {
+    if (maxChars <= 3 || static_cast<int>(s.length()) <= maxChars) return s;
+    return s.substring(0, maxChars - 2) + "..";
+}
+
+static String formatDeauthApLabel(const String &ssid, int rssi, int channel) {
+    const String name = ssid.length() > 0 ? ssid : "<Hidden>";
+    const int maxCols = (tftWidth >= 280) ? 19 : 12;
+    const String suffix = (tftWidth >= 280) ? (" " + String(rssi) + " c" + String(channel))
+                                            : (" " + String(rssi));
+    int avail = maxCols - static_cast<int>(suffix.length());
+    if (avail < 4) avail = 4;
+    return clipDeauthLine(name, avail) + suffix;
+}
+
+static void drawDeauthLiveStats(
+    int fps, int totalFrames, bool stormActive, bool multiBand, bool showFps
+) {
+    const int footTop = tftHeight - BORDER_PAD_X - FP * LH - 4;
+    const int statsH = (LH * FP + 4) * 3;
+    const int statsY = footTop - statsH;
+    const int statsW = tftWidth - 2 * BORDER_PAD_X;
+    if (statsY < BORDER_PAD_Y + FM * LH) return;
+
+    tft.fillRect(BORDER_PAD_X, statsY, statsW, statsH, bruceConfig.bgColor);
+    tft.setTextSize(FP);
+    tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+
+    String flags = "";
+    if (stormActive) flags += "STORM ";
+    if (multiBand) flags += "MULTI-BAND";
+    if (flags.length() > 0) {
+        tft.setTextColor(TFT_RED, bruceConfig.bgColor);
+        tft.drawRightString(flags, tftWidth - BORDER_PAD_X, statsY, 1);
+        tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+    }
+
+    const int rowStep = LH * FP + 4;
+    if (showFps) {
+        tft.drawRightString(String(fps) + " fps", tftWidth - BORDER_PAD_X, statsY + rowStep, 1);
+    }
+    tft.drawRightString("Total: " + String(totalFrames), tftWidth - BORDER_PAD_X, statsY + rowStep * 2, 1);
+}
 
 // =============================================================================
 // Vendor OUI Lookup
@@ -133,7 +187,8 @@ bool reconnectToWiFi(const String &ssid, const String &bssid) {
     WiFi.begin(ssid, password);
     int attempts = 0;
     while (!WiFi.isConnected() && attempts < 30) {
-        vTaskDelay(200 / portTICK_PERIOD_MS);
+        if (check(EscPress)) break;
+        vTaskDelay(pdMS_TO_TICKS(200));
         attempts++;
     }
     bool connected = WiFi.isConnected();
@@ -278,17 +333,22 @@ void buildOptimizedDeauthFrame(
 }
 
 bool initializeDeauthMode(int channel, WiFiState &savedState) {
-    // Same guard as wifi_atk_setWifi(): a half-initialized driver aborts on the next call.
-    if (!radioHasMemForWifi()) {
-        displayError("Low RAM for Wi-Fi - reboot and retry", true);
-        return false;
-    }
+    cleanlyStopWebUiForWiFiFeature();
 
     String currentSsid = WiFi.SSID();
     savedState = saveWiFiState();
 
     wifiDisconnect();
-    delay(10);
+    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
+        stopBLEStack();
+        vTaskDelay(pdMS_TO_TICKS(80));
+    }
+
+    // Same guard as wifi_atk_setWifi(): a half-initialized driver aborts on the next call.
+    if (!radioHasMemForWifi()) {
+        displayError("Low RAM for Wi-Fi - reboot and retry", true);
+        return false;
+    }
 
     if (WiFi.getMode() != WIFI_MODE_AP) {
         if (!WiFi.mode(WIFI_MODE_AP)) {
@@ -311,23 +371,21 @@ bool initializeDeauthMode(int channel, WiFiState &savedState) {
     }
 
     if (!apStarted) {
-        WiFi.disconnect(true);
+        wifiDisconnect();
         delay(100);
-#ifndef CONFIG_IDF_TARGET_ESP32P4
-        WiFi.mode(WIFI_OFF);
-        delay(100);
-#endif
-        WiFi.mode(WIFI_AP);
-        delay(100);
-        apStarted = WiFi.softAP(currentSsid.c_str(), emptyString, channel, 0, 1, false);
+        if (WiFi.mode(WIFI_MODE_AP)) {
+            delay(100);
+            apStarted = WiFi.softAP(currentSsid.c_str(), emptyString, channel, 0, 1, false);
+        }
     }
 
     if (!apStarted) {
+        wifiDisconnect();
         displayError("Failed to start Deauth AP", true);
         return false;
     }
 
-    vTaskDelay(50 / portTICK_PERIOD_MS);
+    vTaskDelay(pdMS_TO_TICKS(50));
 
     return true;
 }
@@ -441,21 +499,20 @@ void stationDeauth(Host host, const uint8_t *apBssidIn) {
     buildOptimizedDeauthFrame(deauth_sta_to_ap, apBSSID, targetMAC, apBSSID, 0x07, false);
     buildOptimizedDeauthFrame(disassoc_sta_to_ap, apBSSID, targetMAC, apBSSID, 0x07, true);
 
+    const int maxChars = (tftWidth - 2 * BORDER_PAD_X) / (LW * FP);
     drawMainBorderWithTitle("Station Deauth");
     tft.setTextSize(FP);
-    padprintln("Target: " + host.mac);
-    padprintln("AP: " + macToString(apBSSID));
+    padprintln(clipDeauthLine("Target: " + host.mac, maxChars));
+    padprintln(clipDeauthLine("AP: " + macToString(apBSSID), maxChars));
     String bandStr = (band == 1) ? "5GHz" : (band == 2) ? "6GHz" : "2.4GHz";
     padprintln("CH:" + String(channel) + " (" + bandStr + ")");
-    padprintln("Mode: AP");
     if (useMultipleAPs) { padprintln("Mesh: " + String(sameSSID_APs.size()) + " APs"); }
-    padprintln("");
-    padprintln("Press BACK to STOP.");
+    printCenterFootnote("ESC: Stop");
 
-    SelPress = false;
-    EscPress = false;
-    PrevPress = false;
-    NextPress = false;
+    (void)check(SelPress);
+    (void)check(EscPress);
+    (void)check(PrevPress);
+    (void)check(NextPress);
     delay(100);
 
     long tmp = millis();
@@ -467,8 +524,9 @@ void stationDeauth(Host host, const uint8_t *apBssidIn) {
     bool storm_active = false;
     uint32_t burst_counter = 0;
     uint8_t consecutive_failures = 0;
+    bool stopRequested = false;
 
-    while (!check(EscPress)) {
+    while (!stopRequested && !check(EscPress)) {
         if (cont % 20 == 0) {
             int reason_count = 0;
             const uint8_t *reasons = getDeauthReasons(band, &reason_count);
@@ -614,7 +672,12 @@ void stationDeauth(Host host, const uint8_t *apBssidIn) {
                     total_frames += 12;
                     burst_counter++;
                     vTaskDelay(pdMS_TO_TICKS(1));
+                    if (check(EscPress)) {
+                        stopRequested = true;
+                        break;
+                    }
                 }
+                if (stopRequested) break;
                 if (random(100) < 20) { storm_active = false; }
             } else {
                 for (int burst = 0; burst < 5; burst++) {
@@ -663,7 +726,12 @@ void stationDeauth(Host host, const uint8_t *apBssidIn) {
                     total_frames += 12;
                     burst_counter++;
                     vTaskDelay(pdMS_TO_TICKS(1));
+                    if (check(EscPress)) {
+                        stopRequested = true;
+                        break;
+                    }
                 }
+                if (stopRequested) break;
             }
         }
 
@@ -682,18 +750,15 @@ void stationDeauth(Host host, const uint8_t *apBssidIn) {
             int fps = cont;
             cont = 0;
             tmp = millis();
-            tft.fillRect(tftWidth - 100, tftHeight - 40, 100, 40, TFT_BLACK);
-            tft.drawRightString(String(fps) + " fps", tftWidth - 12, tftHeight - 36, 1);
-            tft.drawRightString("Total: " + String(total_frames), tftWidth - 12, tftHeight - 20, 1);
-            if (storm_active) { tft.drawRightString("STORM", tftWidth - 12, tftHeight - 56, 1); }
-            if (has_multiple_bands) { tft.drawRightString("MULTI-BAND", tftWidth - 12, tftHeight - 72, 1); }
+            drawDeauthLiveStats(fps, total_frames, storm_active, has_multiple_bands, true);
         }
     }
 
     wifiDisconnect();
-    WiFi.mode(savedState.wifi_mode);
 
-    tft.fillRect(0, tftHeight - 60, tftWidth, 60, TFT_BLACK);
+    drawMainBorderWithTitle("Station Deauth");
+    tft.setTextSize(FP);
+    padprintln("");
     padprintln("Attack stopped.");
     padprintln("Frames sent: " + String(total_frames));
     padprintln("Bursts: " + String(burst_counter));
@@ -723,15 +788,13 @@ void runDeauthAll(uint8_t *targetMAC, int channel) {
     padprintln("Deauthing all clients...");
     String bandStr = (band == 1) ? "5GHz" : (band == 2) ? "6GHz" : "2.4GHz";
     padprintln("Channel: " + String(channel) + " (" + bandStr + ")");
-    padprintln("Mode: AP");
     if (useMultipleAPs) { padprintln("Mesh: " + String(sameSSID_APs.size()) + " APs"); }
-    padprintln("");
-    padprintln("Press BACK to STOP.");
+    printCenterFootnote("ESC: Stop");
 
-    SelPress = false;
-    EscPress = false;
-    PrevPress = false;
-    NextPress = false;
+    (void)check(SelPress);
+    (void)check(EscPress);
+    (void)check(PrevPress);
+    (void)check(NextPress);
     delay(100);
 
     uint8_t broadcast_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
@@ -798,16 +861,15 @@ void runDeauthAll(uint8_t *targetMAC, int channel) {
 
         if (millis() - start_time > 2000) {
             start_time = millis();
-            tft.fillRect(tftWidth - 100, tftHeight - 40, 100, 40, TFT_BLACK);
-            tft.drawRightString("Total: " + String(total_frames), tftWidth - 12, tftHeight - 20, 1);
-            if (storm_active) { tft.drawRightString("STORM", tftWidth - 12, tftHeight - 56, 1); }
+            drawDeauthLiveStats(0, total_frames, storm_active, false, false);
         }
     }
 
     wifiDisconnect();
-    WiFi.mode(savedState.wifi_mode);
-    delay(500);
-    tft.fillRect(0, tftHeight - 60, tftWidth, 60, TFT_BLACK);
+    delay(200);
+    drawMainBorderWithTitle("Deauth All");
+    tft.setTextSize(FP);
+    padprintln("");
     padprintln("Attack stopped.");
     padprintln("Frames sent: " + String(total_frames));
 
@@ -815,87 +877,85 @@ void runDeauthAll(uint8_t *targetMAC, int channel) {
         padprintln("Restoring WiFi...");
         restoreWiFiState(savedState);
     }
-    delay(1500);
+    delay(1200);
 }
 
 void deauthAllFromScan() {
-    WiFiState savedState = saveWiFiState();
+    cleanlyStopWebUiForWiFiFeature();
+    if (WiFi.getMode() == WIFI_MODE_NULL && !radioHasMemForWifi()) {
+        displayError("Low RAM: free BLE/SD first", true);
+        return;
+    }
     drawMainBorderWithTitle("Select AP");
 
     displayTextLine("Scanning for networks...");
     int n = WiFi.scanNetworks(false, false);
-    if (n == 0) {
+    if (n <= 0) {
+        WiFi.scanDelete();
         displayError("No networks found", true);
         return;
     }
 
-    options.clear();
+    std::vector<Option> apOptions;
+    apOptions.reserve(static_cast<size_t>(n) + 2);
     for (int i = 0; i < n; i++) {
         String ssid = WiFi.SSID(i);
-        String bssid = WiFi.BSSIDstr(i);
-        int channel = WiFi.channel(i);
+        int ch = WiFi.channel(i);
         int rssi = WiFi.RSSI(i);
+        std::array<uint8_t, 6> bssidArr{};
+        uint8_t *bssidPtr = WiFi.BSSID((uint8_t)i);
+        if (bssidPtr != nullptr) memcpy(bssidArr.data(), bssidPtr, 6);
 
-        String displayName = ssid.length() > 0 ? ssid : "<Hidden>";
-        String optionText = displayName + " (" + String(rssi) + "dBm|ch" + String(channel) + ")";
-
-        options.push_back({optionText.c_str(), [=]() {
-                               uint8_t targetMAC[6];
-                               memcpy(targetMAC, WiFi.BSSID((uint8_t)i), 6);
-                               int ch = WiFi.channel((uint8_t)i);
-                               WiFi.scanDelete();
-
-                               SelPress = false;
-                               EscPress = false;
-                               PrevPress = false;
-                               NextPress = false;
-                               delay(100);
-
-                               runDeauthAll(targetMAC, ch);
-                           }});
+        String optionText = formatDeauthApLabel(ssid, rssi, ch);
+        apOptions.push_back({optionText, [bssidArr, ch]() {
+                                 uint8_t targetMAC[6];
+                                 memcpy(targetMAC, bssidArr.data(), 6);
+                                 (void)check(SelPress);
+                                 (void)check(EscPress);
+                                 (void)check(PrevPress);
+                                 (void)check(NextPress);
+                                 delay(100);
+                                 runDeauthAll(targetMAC, ch);
+                             }});
     }
-    options.push_back({"Back", []() { returnToMenu = true; }});
+    WiFi.scanDelete();
 
-    addOptionToMainMenu();
-    loopOptions(options);
+    apOptions.push_back({"Back", []() { returnToMenu = true; }});
+    returnToMenu = false;
+    apOptions.push_back({"Main Menu", backToMenu});
+    loopOptions(apOptions, MENU_TYPE_SUBMENU, "Select AP");
 }
 
 void deauthAllByChannel() {
-    WiFiState savedState = saveWiFiState();
-    drawMainBorderWithTitle("Select Channel");
-
-    options.clear();
+    std::vector<Option> chOptions;
+    chOptions.reserve(16);
     for (int ch = 1; ch <= 14; ch++) {
-        String band = (ch >= 1 && ch <= 11) ? "2.4GHz" : (ch >= 36 ? "5GHz" : "2.4GHz");
-        String optionText = "Channel " + String(ch) + " (" + band + ")";
-        options.push_back({optionText.c_str(), [=]() {
-                               uint8_t broadcast_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-
-                               SelPress = false;
-                               EscPress = false;
-                               PrevPress = false;
-                               NextPress = false;
-                               delay(100);
-
-                               runDeauthAll(broadcast_mac, ch);
-                           }});
+        String optionText = "Channel " + String(ch) + " (2.4GHz)";
+        chOptions.push_back({optionText, [ch]() {
+                                 uint8_t broadcast_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+                                 (void)check(SelPress);
+                                 (void)check(EscPress);
+                                 (void)check(PrevPress);
+                                 (void)check(NextPress);
+                                 delay(100);
+                                 runDeauthAll(broadcast_mac, ch);
+                             }});
     }
-    options.push_back({"Back", []() { returnToMenu = true; }});
-
-    addOptionToMainMenu();
-    loopOptions(options);
+    chOptions.push_back({"Back", []() { returnToMenu = true; }});
+    returnToMenu = false;
+    chOptions.push_back({"Main Menu", backToMenu});
+    loopOptions(chOptions, MENU_TYPE_SUBMENU, "Select Channel");
 }
 
 void deauthAllMenu() {
-    drawMainBorderWithTitle("Deauth All");
-
-    options = {
+    std::vector<Option> menuOptions = {
         {"Select from Scan", [=]() { deauthAllFromScan(); } },
         {"Select Channel",   [=]() { deauthAllByChannel(); }},
         {"Back",             [=]() { returnToMenu = true; } },
     };
-    addOptionToMainMenu();
-    loopOptions(options);
+    returnToMenu = false;
+    menuOptions.push_back({"Main Menu", backToMenu});
+    loopOptions(menuOptions, MENU_TYPE_SUBMENU, "Deauth All");
 }
 
 void runDeauthTargetList(const std::vector<Host> &targets, uint8_t *targetMAC, int channel) {
@@ -918,15 +978,13 @@ void runDeauthTargetList(const std::vector<Host> &targets, uint8_t *targetMAC, i
     padprintln("Deauthing " + String(targets.size()) + " targets...");
     String bandStr = (band == 1) ? "5GHz" : (band == 2) ? "6GHz" : "2.4GHz";
     padprintln("Channel: " + String(channel) + " (" + bandStr + ")");
-    padprintln("Mode: AP");
     if (useMultipleAPs) { padprintln("Mesh: " + String(sameSSID_APs.size()) + " APs"); }
-    padprintln("");
-    padprintln("Press BACK to STOP.");
+    printCenterFootnote("ESC: Stop");
 
-    SelPress = false;
-    EscPress = false;
-    PrevPress = false;
-    NextPress = false;
+    (void)check(SelPress);
+    (void)check(EscPress);
+    (void)check(PrevPress);
+    (void)check(NextPress);
     delay(100);
 
     uint32_t start_time = millis();
@@ -935,8 +993,9 @@ void runDeauthTargetList(const std::vector<Host> &targets, uint8_t *targetMAC, i
     int ap_index = 0;
     bool storm_active = false;
     uint32_t burst_counter = 0;
+    bool stopRequested = false;
 
-    while (!check(EscPress)) {
+    while (!stopRequested && !check(EscPress)) {
         if (target_index >= targets.size()) { target_index = 0; }
         const Host &host = targets[target_index];
         uint8_t hostMAC[6];
@@ -951,7 +1010,7 @@ void runDeauthTargetList(const std::vector<Host> &targets, uint8_t *targetMAC, i
                 ap_index = (ap_index + 1) % sameSSID_APs.size();
                 APInfo &current_ap = sameSSID_APs[ap_index];
                 esp_wifi_set_channel(current_ap.channel, WIFI_SECOND_CHAN_NONE);
-                vTaskDelay(50 / portTICK_PERIOD_MS);
+                vTaskDelay(pdMS_TO_TICKS(50));
                 buildOptimizedDeauthFrame(
                     frames[0], hostMAC, current_ap.bssid, current_ap.bssid, reason, false
                 );
@@ -975,7 +1034,12 @@ void runDeauthTargetList(const std::vector<Host> &targets, uint8_t *targetMAC, i
                 sendDeauthFrames(frames[i], 26);
                 total_frames += 3;
                 burst_counter++;
+                if (check(EscPress)) {
+                    stopRequested = true;
+                    break;
+                }
             }
+            if (stopRequested) break;
         }
         target_index++;
 
@@ -987,16 +1051,15 @@ void runDeauthTargetList(const std::vector<Host> &targets, uint8_t *targetMAC, i
 
         if (millis() - start_time > 2000) {
             start_time = millis();
-            tft.fillRect(tftWidth - 100, tftHeight - 40, 100, 40, TFT_BLACK);
-            tft.drawRightString("Total: " + String(total_frames), tftWidth - 12, tftHeight - 20, 1);
-            if (storm_active) { tft.drawRightString("STORM", tftWidth - 12, tftHeight - 56, 1); }
+            drawDeauthLiveStats(0, total_frames, storm_active, false, false);
         }
     }
 
     wifiDisconnect();
-    WiFi.mode(savedState.wifi_mode);
-    delay(500);
-    tft.fillRect(0, tftHeight - 60, tftWidth, 60, TFT_BLACK);
+    delay(200);
+    drawMainBorderWithTitle("Deauth List");
+    tft.setTextSize(FP);
+    padprintln("");
     padprintln("Attack stopped.");
     padprintln("Frames sent: " + String(total_frames));
 
@@ -1008,82 +1071,76 @@ void runDeauthTargetList(const std::vector<Host> &targets, uint8_t *targetMAC, i
 }
 
 void showAPSelectionForClientDeauth() {
-    WiFiState savedState = saveWiFiState();
+    cleanlyStopWebUiForWiFiFeature();
+    if (WiFi.getMode() == WIFI_MODE_NULL && !radioHasMemForWifi()) {
+        displayError("Low RAM: free BLE/SD first", true);
+        return;
+    }
     drawMainBorderWithTitle("Select AP");
 
     displayTextLine("Scanning for networks...");
     int n = WiFi.scanNetworks(false, false);
-    if (n == 0) {
+    if (n <= 0) {
+        WiFi.scanDelete();
         displayError("No networks found", true);
         return;
     }
 
-    options.clear();
+    std::vector<Option> apOptions;
+    apOptions.reserve(static_cast<size_t>(n) + 2);
     for (int i = 0; i < n; i++) {
         String ssid = WiFi.SSID(i);
-        String bssid = WiFi.BSSIDstr(i);
-        int channel = WiFi.channel(i);
+        int ch = WiFi.channel(i);
         int rssi = WiFi.RSSI(i);
+        std::array<uint8_t, 6> bssidArr{};
+        uint8_t *bssidPtr = WiFi.BSSID((uint8_t)i);
+        if (bssidPtr != nullptr) memcpy(bssidArr.data(), bssidPtr, 6);
 
-        String displayName = ssid.length() > 0 ? ssid : "<Hidden>";
-        String optionText = displayName + " (" + String(rssi) + "dBm|ch" + String(channel) + ")";
-
-        options.push_back({optionText.c_str(), [=]() {
-                               uint8_t targetMAC[6];
-                               memcpy(targetMAC, WiFi.BSSID((uint8_t)i), 6);
-                               int ch = WiFi.channel((uint8_t)i);
-                               WiFi.scanDelete();
-
-                               SelPress = false;
-                               EscPress = false;
-                               PrevPress = false;
-                               NextPress = false;
-                               delay(100);
-
-                               scanClientsOnAP(targetMAC, ch);
-                           }});
+        String optionText = formatDeauthApLabel(ssid, rssi, ch);
+        apOptions.push_back({optionText, [bssidArr, ch]() {
+                                 uint8_t targetMAC[6];
+                                 memcpy(targetMAC, bssidArr.data(), 6);
+                                 (void)check(SelPress);
+                                 (void)check(EscPress);
+                                 (void)check(PrevPress);
+                                 (void)check(NextPress);
+                                 delay(100);
+                                 scanClientsOnAP(targetMAC, ch);
+                             }});
     }
-    options.push_back({"Back", []() { returnToMenu = true; }});
+    WiFi.scanDelete();
 
-    addOptionToMainMenu();
-    loopOptions(options);
+    apOptions.push_back({"Back", []() { returnToMenu = true; }});
+    returnToMenu = false;
+    apOptions.push_back({"Main Menu", backToMenu});
+    loopOptions(apOptions, MENU_TYPE_SUBMENU, "Select AP");
 }
 
+// Tiny zero-allocation promiscuous callback: zero TFT/SD/String/JSON/heap calls.
 void clientSnifferCallback(void *buf, wifi_promiscuous_pkt_type_t type) {
-    if (!clientScanActive) return;
+    if (!clientScanActive || buf == nullptr || type != WIFI_PKT_DATA) return;
 
-    wifi_promiscuous_pkt_t *pkt = (wifi_promiscuous_pkt_t *)buf;
-    wifi_header_t *header = (wifi_header_t *)pkt->payload;
+    const wifi_promiscuous_pkt_t *pkt = static_cast<const wifi_promiscuous_pkt_t *>(buf);
+    if (pkt->rx_ctrl.sig_len < sizeof(wifi_header_t)) return;
 
-    if (type == WIFI_PKT_DATA) {
-        uint8_t clientMAC[6];
-        memcpy(clientMAC, header->addr2, 6);
+    const wifi_header_t *header = reinterpret_cast<const wifi_header_t *>(pkt->payload);
+    if (memcmp(header->addr1, scanTargetBSSID, 6) != 0 &&
+        memcmp(header->addr3, scanTargetBSSID, 6) != 0) {
+        return;
+    }
 
-        if (memcmp(header->addr1, scanTargetBSSID, 6) == 0 ||
-            memcmp(header->addr3, scanTargetBSSID, 6) == 0) {
-
-            bool exists = false;
-            for (auto &c : detectedClients) {
-                uint8_t existingMAC[6];
-                stringToMAC(c.mac.c_str(), existingMAC);
-                if (memcmp(existingMAC, clientMAC, 6) == 0) {
-                    exists = true;
-                    break;
-                }
-            }
-            if (!exists) {
-                ip4_addr_t ip;
-                ip.addr = 0;
-                eth_addr eth;
-                memcpy(eth.addr, clientMAC, 6);
-
-                int rssi = pkt->rx_ctrl.rssi;
-                String vendor = getVendorFromMAC(MAC(eth.addr));
-
-                Host client(&ip, &eth, "", vendor, rssi);
-                detectedClients.push_back(client);
-            }
+    const uint8_t *clientMAC = header->addr2;
+    const uint8_t count = s_rawClientCount;
+    for (uint8_t i = 0; i < count; ++i) {
+        if (memcmp(s_rawClients[i].mac, clientMAC, 6) == 0) {
+            s_rawClients[i].rssi = static_cast<int8_t>(pkt->rx_ctrl.rssi);
+            return;
         }
+    }
+    if (count < kMaxRawClients) {
+        memcpy(s_rawClients[count].mac, clientMAC, 6);
+        s_rawClients[count].rssi = static_cast<int8_t>(pkt->rx_ctrl.rssi);
+        s_rawClientCount = static_cast<uint8_t>(count + 1);
     }
 }
 
@@ -1093,11 +1150,11 @@ void scanClientsOnAP(uint8_t *targetMAC, int channel) {
 
     drawMainBorderWithTitle("Scanning Clients");
     tft.setTextSize(FP);
-    padprintln("Scanning for clients on CH " + String(channel));
-    padprintln("");
-    padprintln("Press BACK to stop");
+    padprintln("Scanning clients on CH " + String(channel));
+    printCenterFootnote("ESC: Stop");
 
     detectedClients.clear();
+    s_rawClientCount = 0;
     memcpy(scanTargetBSSID, targetMAC, 6);
     clientScanActive = true;
 
@@ -1119,126 +1176,152 @@ void scanClientsOnAP(uint8_t *targetMAC, int channel) {
 
     uint32_t startTime = millis();
     int scanCount = 0;
+    const int contentW = tftWidth - 2 * BORDER_PAD_X;
+    const int scanBoxY = BORDER_PAD_Y + FM * LH + (LH * FP + 8);
+    const int scanBoxH = (tftHeight - BORDER_PAD_X - FP * LH - 6) - scanBoxY;
 
-    SelPress = false;
-    EscPress = false;
-    PrevPress = false;
-    NextPress = false;
+    (void)check(SelPress);
+    (void)check(EscPress);
+    (void)check(PrevPress);
+    (void)check(NextPress);
     delay(100);
 
     while (!check(EscPress) && millis() - startTime < 8000) {
-        if (millis() - startTime > scanCount * 1000) {
+        if (millis() - startTime > static_cast<uint32_t>(scanCount * 1000)) {
             sendDeauthFrames(frame, 26);
             scanCount++;
 
-            tft.fillRect(0, 80, tftWidth, tftHeight - 100, TFT_BLACK);
-            tft.setCursor(10, 80);
-            padprintln("Scanning... (" + String(scanCount) + "s)");
-            padprintln("");
-            padprintln("Clients found: " + String(detectedClients.size()));
-            padprintln("");
-
-            String spinner = "|/-\\";
-            int idx = (scanCount % 4);
-            padprintln("  " + String(spinner[idx]) + " Scanning...");
-            padprintln("");
-            padprintln("Press BACK to stop");
+            if (scanBoxH > 20) {
+                tft.fillRect(BORDER_PAD_X, scanBoxY, contentW, scanBoxH, bruceConfig.bgColor);
+                tft.setCursor(BORDER_PAD_X, scanBoxY);
+                tft.setTextSize(FP);
+                tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+                const char spinner[] = "|/-\\";
+                padprintln("Scanning... (" + String(scanCount) + "s) " + String(spinner[scanCount % 4]));
+                padprintln("");
+                padprintln("Clients found: " + String(s_rawClientCount));
+            }
         }
-        vTaskDelay(100 / portTICK_PERIOD_MS);
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
 
     clientScanActive = false;
     esp_wifi_set_promiscuous(false);
     esp_wifi_set_promiscuous_rx_cb(NULL);
 
+    // Build Host list safely on loopTask after promiscuous RX is disarmed.
+    const uint8_t foundCount = s_rawClientCount;
+    detectedClients.reserve(foundCount);
+    for (uint8_t i = 0; i < foundCount; ++i) {
+        ip4_addr_t ip;
+        ip.addr = 0;
+        eth_addr eth;
+        memcpy(eth.addr, s_rawClients[i].mac, 6);
+        String vendor = getVendorFromMAC(MAC(eth.addr));
+        detectedClients.emplace_back(&ip, &eth, "", vendor, s_rawClients[i].rssi);
+    }
+
+    wifiDisconnect();
     if (wasConnected) { restoreWiFiState(savedState); }
 
     showClientSelectionForDeauth(detectedClients, targetMAC, channel);
 }
 
 void showClientSelectionForDeauth(const std::vector<Host> &clients, uint8_t *targetMAC, int channel) {
-    options.clear();
+    std::array<uint8_t, 6> apBssid{};
+    memcpy(apBssid.data(), targetMAC, 6);
 
-    uint8_t apBssid[6];
-    memcpy(apBssid, targetMAC, 6);
+    std::vector<Option> clientOptions;
+    clientOptions.reserve(clients.size() + 4);
 
-    if (!clients.empty()) {
-        for (auto &client : clients) {
-            String displayText;
-            String macShort = client.mac;
-            String rssiStr = String(client.rssi) + "dBm";
+    for (const auto &client : clients) {
+        String displayText;
+        String macShort = (tftWidth >= 280) ? client.mac : client.mac.substring(9);
+        String rssiStr = String(client.rssi);
 
-            if (!client.hostname.isEmpty()) {
-                displayText = client.hostname + " (" + macShort + ") " + rssiStr;
-            } else if (!client.vendor.isEmpty() && client.vendor != "Unknown") {
-                displayText = client.vendor + " (" + macShort + ") " + rssiStr;
-            } else {
-                displayText = macShort + " " + rssiStr;
-            }
-
-            options.push_back({displayText.c_str(), [=]() { stationDeauth(client, apBssid); }});
+        if (!client.hostname.isEmpty() && tftWidth >= 280) {
+            displayText = clipDeauthLine(client.hostname, 10) + " " + rssiStr;
+        } else if (!client.vendor.isEmpty() && client.vendor != "Unknown" && tftWidth >= 280) {
+            displayText = clipDeauthLine(client.vendor, 8) + " " + macShort.substring(9) + " " + rssiStr;
+        } else {
+            displayText = macShort + " " + rssiStr;
         }
+
+        clientOptions.push_back({displayText, [client, apBssid]() {
+                                     stationDeauth(client, apBssid.data());
+                                 }});
     }
 
-    options.push_back({"Deauth ALL Clients", [=]() { runDeauthAll(targetMAC, channel); }});
-
-    options.push_back({"Rescan", [=]() { scanClientsOnAP(targetMAC, channel); }});
-
-    options.push_back({"Back", []() { returnToMenu = true; }});
-
-    addOptionToMainMenu();
-    loopOptions(options);
+    clientOptions.push_back({"Deauth ALL Clients", [apBssid, channel]() {
+                                 uint8_t macCopy[6];
+                                 memcpy(macCopy, apBssid.data(), 6);
+                                 runDeauthAll(macCopy, channel);
+                             }});
+    clientOptions.push_back({"Rescan", [apBssid, channel]() {
+                                 uint8_t macCopy[6];
+                                 memcpy(macCopy, apBssid.data(), 6);
+                                 scanClientsOnAP(macCopy, channel);
+                             }});
+    clientOptions.push_back({"Back", []() { returnToMenu = true; }});
+    returnToMenu = false;
+    clientOptions.push_back({"Main Menu", backToMenu});
+    loopOptions(clientOptions, MENU_TYPE_SUBMENU, "Clients");
 }
 
 void deauthTargetListMenu() { showAPSelectionForClientDeauth(); }
 
 void showTargetSelection() {
+    cleanlyStopWebUiForWiFiFeature();
+    if (WiFi.getMode() == WIFI_MODE_NULL && !radioHasMemForWifi()) {
+        displayError("Low RAM: free BLE/SD first", true);
+        return;
+    }
     drawMainBorderWithTitle("Select Target");
 
     displayTextLine("Scanning for networks...");
 
     int n = WiFi.scanNetworks(false, true);
-    if (n == 0) {
+    if (n <= 0) {
+        WiFi.scanDelete();
         displayError("No networks found", true);
         return;
     }
 
-    options.clear();
+    std::vector<Option> targetOptions;
+    targetOptions.reserve(static_cast<size_t>(n) + 2);
     for (int i = 0; i < n; i++) {
         String ssid = WiFi.SSID(i);
         String bssid = WiFi.BSSIDstr(i);
         int channel = WiFi.channel(i);
         int rssi = WiFi.RSSI(i);
 
-        String displayName = ssid.length() > 0 ? ssid : "<Hidden>";
-        String optionText = displayName + " (" + String(rssi) + "dBm|ch" + String(channel) + ")";
-
-        options.push_back({optionText.c_str(), [=]() {
-                               uint8_t mac[6];
-                               sscanf(
-                                   bssid.c_str(),
-                                   "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx",
-                                   &mac[0],
-                                   &mac[1],
-                                   &mac[2],
-                                   &mac[3],
-                                   &mac[4],
-                                   &mac[5]
-                               );
-                               eth_addr eth;
-                               memcpy(eth.addr, mac, 6);
-
-                               ip4_addr_t ip;
-                               ip.addr = 0;
-
-                               Host target(&ip, &eth);
-                               stationDeauth(target);
-                           }});
+        String optionText = formatDeauthApLabel(ssid, rssi, channel);
+        targetOptions.push_back({optionText, [bssid]() {
+                                     uint8_t mac[6] = {};
+                                     sscanf(
+                                         bssid.c_str(),
+                                         "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx",
+                                         &mac[0],
+                                         &mac[1],
+                                         &mac[2],
+                                         &mac[3],
+                                         &mac[4],
+                                         &mac[5]
+                                     );
+                                     eth_addr eth;
+                                     memcpy(eth.addr, mac, 6);
+                                     ip4_addr_t ip;
+                                     ip.addr = 0;
+                                     Host target(&ip, &eth);
+                                     stationDeauth(target);
+                                 }});
     }
-    options.push_back({"Back", []() { returnToMenu = true; }});
+    WiFi.scanDelete();
 
-    addOptionToMainMenu();
-    loopOptions(options);
+    targetOptions.push_back({"Back", []() { returnToMenu = true; }});
+    returnToMenu = false;
+    targetOptions.push_back({"Main Menu", backToMenu});
+    loopOptions(targetOptions, MENU_TYPE_SUBMENU, "Select Target");
 }
 
 std::vector<Host> buildTargetListFromScan() {

@@ -11,6 +11,8 @@
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <memory>
+#include <new>
 #include <nvs_flash.h>
 #include <string.h>
 
@@ -70,6 +72,7 @@ void onEspNowSend(const esp_now_send_info_t *txInfo, esp_now_send_status_t statu
 } // namespace
 
 bool EyeRaTransceiver::start(uint8_t channel) {
+    cleanlyStopWebUiForWiFiFeature();
     stop();
 
     _channel = (channel >= 1 && channel <= 13) ? channel : kEyeRaDefaultChannel;
@@ -78,8 +81,6 @@ bool EyeRaTransceiver::start(uint8_t channel) {
     if (getActiveLabPsk() == nullptr) { return false; }
     memcpy(_psk, getActiveLabPsk(), kEyeRaPskLen);
 
-    cleanlyStopWebUiForWiFiFeature();
-    if (!wifiConnected) { wifiDisconnect(); }
     if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
         stopBLEStack();
         vTaskDelay(pdMS_TO_TICKS(80));
@@ -99,12 +100,14 @@ bool EyeRaTransceiver::start(uint8_t channel) {
     if (initErr != ESP_OK && initErr != ESP_ERR_WIFI_INIT_STATE) {
         vQueueDelete(gRxQueue);
         gRxQueue = nullptr;
+        wifiDisconnect();
         return false;
     }
     (void)esp_wifi_set_storage(WIFI_STORAGE_RAM);
     if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_start() != ESP_OK) {
         vQueueDelete(gRxQueue);
         gRxQueue = nullptr;
+        wifiDisconnect();
         return false;
     }
     (void)esp_wifi_set_ps(WIFI_PS_NONE);
@@ -123,6 +126,7 @@ bool EyeRaTransceiver::start(uint8_t channel) {
     if (esp_now_init() != ESP_OK) {
         vQueueDelete(gRxQueue);
         gRxQueue = nullptr;
+        wifiDisconnect();
         return false;
     }
 
@@ -141,6 +145,7 @@ bool EyeRaTransceiver::start(uint8_t channel) {
             esp_now_deinit();
             vQueueDelete(gRxQueue);
             gRxQueue = nullptr;
+            wifiDisconnect();
             return false;
         }
     }
@@ -173,7 +178,7 @@ void EyeRaTransceiver::stop() {
         vQueueDelete(gRxQueue);
         gRxQueue = nullptr;
     }
-    if (!wifiConnected) { wifiDisconnect(); }
+    wifiDisconnect();
 }
 
 void EyeRaTransceiver::cycleSuite() {
@@ -191,19 +196,27 @@ bool EyeRaTransceiver::sendMessage(const char *message, size_t &outWireBytes) {
     outWireBytes = 0;
     if (!_running || message == nullptr || message[0] == '\0') { return false; }
 
+    struct TxScratch {
+        EyeRaFrame frame = {};
+        uint8_t wireBuf[kEyeRaMaxWireLen] = {};
+        EyeRaQueuedPacket localPkt = {};
+        EyeRaQueuedPacket dropped = {};
+    };
+    std::unique_ptr<TxScratch> scratch(new (std::nothrow) TxScratch());
+    if (!scratch) { return false; }
+
     const uint16_t nextSeq = static_cast<uint16_t>(_txSeq + 1);
-    EyeRaFrame txFrame = {};
     if (!encryptEyeRaMessage(
-            _suite, _nodeId, nextSeq, message, getActiveLabPsk(), txFrame, _tamperEnabled
+            _suite, _nodeId, nextSeq, message, getActiveLabPsk(), scratch->frame, _tamperEnabled
         )) {
         return false;
     }
 
-    uint8_t wireBuf[kEyeRaMaxWireLen] = {};
-    const size_t wireLen = serializeEyeRaFrame(txFrame, wireBuf, sizeof(wireBuf));
+    const size_t wireLen =
+        serializeEyeRaFrame(scratch->frame, scratch->wireBuf, sizeof(scratch->wireBuf));
     if (wireLen == 0) { return false; }
 
-    const esp_err_t err = esp_now_send(kBroadcastMac, wireBuf, wireLen);
+    const esp_err_t err = esp_now_send(kBroadcastMac, scratch->wireBuf, wireLen);
     const bool otaQueued = (err == ESP_OK);
     _lastOtaSendOk = otaQueued && gLastSendStatusOk;
 
@@ -224,18 +237,16 @@ bool EyeRaTransceiver::sendMessage(const char *message, size_t &outWireBytes) {
 
     // Same-CYD loopback: feed the exact serialized wire packet into our own RX queue
     if (_selfLoopbackEnabled && gRxQueue != nullptr) {
-        EyeRaQueuedPacket localPkt = {};
-        localPkt.timestamp_ms = millis();
-        localPkt.rssi = kSelfLoopbackRssiMarker;
-        localPkt.channel = _channel;
-        memcpy(localPkt.sender_mac, _localMac, 6);
-        localPkt.wire_len = static_cast<uint16_t>(wireLen);
-        memcpy(localPkt.wire_bytes, wireBuf, wireLen);
+        scratch->localPkt.timestamp_ms = millis();
+        scratch->localPkt.rssi = kSelfLoopbackRssiMarker;
+        scratch->localPkt.channel = _channel;
+        memcpy(scratch->localPkt.sender_mac, _localMac, 6);
+        scratch->localPkt.wire_len = static_cast<uint16_t>(wireLen);
+        memcpy(scratch->localPkt.wire_bytes, scratch->wireBuf, wireLen);
 
-        if (xQueueSend(gRxQueue, &localPkt, 0) != pdTRUE) {
-            EyeRaQueuedPacket dropped;
-            (void)xQueueReceive(gRxQueue, &dropped, 0);
-            (void)xQueueSend(gRxQueue, &localPkt, 0);
+        if (xQueueSend(gRxQueue, &scratch->localPkt, 0) != pdTRUE) {
+            (void)xQueueReceive(gRxQueue, &scratch->dropped, 0);
+            (void)xQueueSend(gRxQueue, &scratch->localPkt, 0);
         }
     }
 
@@ -246,24 +257,23 @@ bool EyeRaTransceiver::pollReceive(EyeRaCaptureRecord &outRecord, bool &outIsSel
     outIsSelfLoopback = false;
     if (!_running || gRxQueue == nullptr) { return false; }
 
-    EyeRaQueuedPacket pkt = {};
-    if (xQueueReceive(gRxQueue, &pkt, 0) != pdTRUE) { return false; }
+    // Dequeue directly into member storage to avoid putting a 212 B packet struct on loopTask stack.
+    if (xQueueReceive(gRxQueue, &_lastRawPkt, 0) != pdTRUE) { return false; }
 
-    _lastRawPkt = pkt;
     _hasLastPkt = true;
 
-    outIsSelfLoopback = (pkt.rssi == kSelfLoopbackRssiMarker);
-    const int8_t effectiveRssi = outIsSelfLoopback ? 0 : pkt.rssi;
+    outIsSelfLoopback = (_lastRawPkt.rssi == kSelfLoopbackRssiMarker);
+    const int8_t effectiveRssi = outIsSelfLoopback ? 0 : _lastRawPkt.rssi;
 
     (void)decodeEyeRaWirePacket(
-        pkt.wire_bytes,
-        pkt.wire_len,
+        _lastRawPkt.wire_bytes,
+        _lastRawPkt.wire_len,
         _rxKeyEnabled,
         getActiveLabPsk(),
-        pkt.sender_mac,
-        pkt.timestamp_ms,
+        _lastRawPkt.sender_mac,
+        _lastRawPkt.timestamp_ms,
         effectiveRssi,
-        pkt.channel,
+        _lastRawPkt.channel,
         outRecord
     );
 

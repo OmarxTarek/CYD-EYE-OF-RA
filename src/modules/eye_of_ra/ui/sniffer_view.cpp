@@ -30,6 +30,7 @@ constexpr uint16_t kColGreenOk = 0x07E0;
 constexpr uint16_t kColAmberLock = 0xFD20;
 constexpr uint16_t kColRedAlert = 0xF800;
 constexpr size_t kSniffQueueSlots = 10;
+constexpr uint32_t kSniffFlashMs = 260;
 
 uint16_t sniffScale565(uint16_t c, uint8_t num, uint8_t den) {
     uint16_t r = (((c >> 11) & 0x1F) * num) / den;
@@ -144,13 +145,13 @@ void stopPromiscuousRadio() {
         vQueueDelete(gSniffQueue);
         gSniffQueue = nullptr;
     }
-    if (!wifiConnected) { wifiDisconnect(); }
+    wifiDisconnect();
 }
 
 bool startPromiscuousRadio(uint8_t channel) {
     // 1. Cleanly shut down WebUI/AsyncWebServer/AP and any active Arduino WiFi interfaces first
     cleanlyStopWebUiForWiFiFeature();
-    if (!wifiConnected) { wifiDisconnect(); }
+    wifiDisconnect();
 
     if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
         stopBLEStack();
@@ -174,13 +175,13 @@ bool startPromiscuousRadio(uint8_t channel) {
     (void)nvs_flash_init();
     (void)esp_wifi_set_promiscuous(false);
     (void)esp_wifi_set_promiscuous_rx_cb(nullptr);
-    (void)esp_wifi_stop();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     const esp_err_t initErr = esp_wifi_init(&cfg);
     if (initErr != ESP_OK && initErr != ESP_ERR_WIFI_INIT_STATE) {
         vQueueDelete(gSniffQueue);
         gSniffQueue = nullptr;
+        wifiDisconnect();
         return false;
     }
 
@@ -188,6 +189,7 @@ bool startPromiscuousRadio(uint8_t channel) {
     if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_start() != ESP_OK) {
         vQueueDelete(gSniffQueue);
         gSniffQueue = nullptr;
+        wifiDisconnect();
         return false;
     }
 
@@ -240,6 +242,8 @@ struct SnifferSession {
     uint32_t sdSavedCount = 0;
     uint32_t lastShownIgnored = 0;
     uint32_t lastIgnoredTickMs = 0;
+    uint32_t rxFlashUntilMs = 0;
+    bool rxDotLit = false;
 
     bool hasPacket = false;
     bool showingTamperedSim = false;
@@ -351,13 +355,59 @@ void computeSnifferLayout(SnifferSession &s) {
     s.boxH = tftHeight - BORDER_OFFSET_FROM_SCREEN_EDGE - 3 - s.boxY;
 }
 
+void renderSnifferRxDot(bool lit) {
+    const uint16_t pri = bruceConfig.priColor;
+    const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 4;
+    const int innerW = tftWidth - 2 * innerX;
+    const int headerY = STATUS_BAR_HEIGHT + 1;
+    const uint16_t hdrBg = sniffScale565(pri, 1, 8);
+    const int dotX = innerX + innerW - 30 - 8;
+    const int dotY = headerY + 8;
+
+    tft.fillCircle(dotX, dotY, 4, hdrBg);
+    if (lit) {
+        tft.fillCircle(dotX, dotY, 3, kColGreenOk);
+        tft.drawCircle(dotX, dotY, 4, 0xFFFF);
+    } else {
+        tft.drawCircle(dotX, dotY, 3, sniffScale565(pri, 3, 10));
+    }
+}
+
+void drawCompactRssiBar(int x, int y, int w, int h, int8_t rssi) {
+    const uint16_t pri = bruceConfig.priColor;
+    const uint16_t bg = bruceConfig.bgColor;
+    const uint16_t trackCol = sniffScale565(pri, 1, 6);
+    const uint16_t borderCol = sniffScale565(pri, 3, 10);
+
+    int clamped = static_cast<int>(rssi);
+    if (clamped < -100) clamped = -100;
+    if (clamped > -30) clamped = -30;
+    const int pct = ((clamped + 100) * 100) / 70;
+
+    uint16_t fillCol = kColRedAlert;
+    if (rssi >= -60) fillCol = kColGreenOk;
+    else if (rssi >= -75) fillCol = kColorYellow;
+    else if (rssi >= -85) fillCol = kColAmberLock;
+
+    tft.fillRoundRect(x, y, w, h, 2, trackCol);
+    tft.drawRoundRect(x, y, w, h, 2, borderCol);
+
+    const int barInnerW = w - 2;
+    const int fillW = (barInnerW * pct) / 100;
+    if (fillW > 0) { tft.fillRect(x + 1, y + 1, fillW, h - 2, fillCol); }
+    for (int seg = 1; seg < 5; ++seg) {
+        const int tx = x + 1 + (barInnerW * seg) / 5;
+        tft.drawFastVLine(tx, y + 1, h - 2, bg);
+    }
+}
+
 void renderSnifferControls(const SnifferSession &s) {
     const uint16_t pri = bruceConfig.priColor;
     const uint16_t sec = bruceConfig.secColor;
     const int innerX = BORDER_OFFSET_FROM_SCREEN_EDGE + 4;
     const int innerW = tftWidth - 2 * innerX;
     const int headerY = STATUS_BAR_HEIGHT + 1;
-    const int hdrMaxC = (innerW - 36) / LW;
+    const int hdrMaxC = (innerW - 50) / LW;
 
     const uint16_t hdrBg = sniffScale565(pri, 1, 8);
     tft.fillRect(innerX, headerY, innerW - 30, 16, hdrBg);
@@ -365,6 +415,7 @@ void renderSnifferControls(const SnifferSession &s) {
     tft.setTextColor(pri, hdrBg);
     String hdr = "CYD#3 SNIFF CH" + String(gSniffChannel) + " | RA:" + String(s.capturedFrames);
     tft.drawString(clipStr(hdr, hdrMaxC), innerX + 4, headerY + 4, 1);
+    renderSnifferRxDot(s.rxDotLit);
 
     drawSniffButton(s.rects[SCTRL_EXIT], "X", s.focusedCtrl == SCTRL_EXIT, false, kColRedAlert);
     drawSniffButton(
@@ -464,9 +515,22 @@ void renderSnifferBox(const SnifferSession &s) {
     tft.setTextColor(pri, bg);
     tft.drawString(clipStr(srcLine, maxC), innerX + 5, divY + 4, 1);
 
+    // Compact 5-segment RSSI signal bar right-aligned on the MAC row (fits both 240px Portrait & 320px Landscape)
+    const bool wideLayout = (tftWidth >= 280);
+    const int rssiBarW = wideLayout ? 76 : 54;
+    const int rssiBarH = 8;
+    const int rssiBarX = innerX + innerW - 5 - rssiBarW;
+    const int rssiReserveX = wideLayout ? (rssiBarX - 28) : rssiBarX;
+    const int macMaxC = (rssiReserveX - (innerX + 5) - 4) / LW;
+
     String macLine = "MAC: " + String(rx.sender_mac_str);
     tft.setTextColor(sec, bg);
-    tft.drawString(clipStr(macLine, maxC), innerX + 5, divY + 16, 1);
+    tft.drawString(clipStr(macLine, macMaxC), innerX + 5, divY + 16, 1);
+    if (wideLayout) {
+        tft.setTextColor(sec, bg);
+        tft.drawString("RSSI", rssiBarX - 26, divY + 16, 1);
+    }
+    drawCompactRssiBar(rssiBarX, divY + 16, rssiBarW, rssiBarH, rx.rssi);
 
     String hexLine = "HEX: " + String(rx.cipher_hex);
     tft.setTextColor(softCol, bg);
@@ -600,8 +664,16 @@ void runCyd3SnifferView(uint8_t &activeChannel) {
             gotNew = true;
         }
         if (gotNew) {
+            sess->rxFlashUntilMs = millis() + kSniffFlashMs;
+            sess->rxDotLit = true;
             renderSnifferControls(*sess);
             renderSnifferBox(*sess);
+        }
+
+        // 1b. Dim header RX activity flash dot once pulse expires (no full-screen redraw)
+        if (sess->rxDotLit && static_cast<int32_t>(millis() - sess->rxFlashUntilMs) >= 0) {
+            sess->rxDotLit = false;
+            renderSnifferRxDot(false);
         }
 
         // 2. Refresh non-lab ignored frame counter every 750ms without redrawing the whole screen

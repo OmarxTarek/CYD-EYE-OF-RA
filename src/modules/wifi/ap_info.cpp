@@ -11,6 +11,7 @@
 #include "esp_wifi.h"
 #include "lwip/etharp.h"
 #include "modules/ble/ble_common.h"
+#include "modules/eye_of_ra/ui/lab_notice.h"
 #include <WiFi.h>
 #include <array>
 #include <globals.h>
@@ -111,26 +112,38 @@ void fillInfo(ScrollableTextArea &area) {
 
     displayTextLine("Gathering...");
 
-    // in promiscius mode also Rx/Tx can be gathered
-    // organized in the most to least usable
+    // in promiscuous mode also Rx/Tx can be gathered
+    // organized from most to least useful for L2/L3 IT diagnostics
+    const bool hasNet = internetConnection();
+    String vendor = eye_of_ra::lookupVendorOfflineStr(mac);
+    if ((vendor == "Unknown" || vendor == "Local/Virt MAC") && hasNet) {
+        String online = getManufacturer(mac);
+        if (!online.isEmpty() && online != "UNKNOWN" && online != "GET failed" &&
+            online != "NO_INTERNET_ACCESS") {
+            vendor = online;
+        }
+    }
+
     area.addLine("SSID: " + String((char *)ap_info.ssid));
-    area.addLine("PSK: " + bruceConfig.getWifiPassword((char *)ap_info.ssid));
-    area.addLine("Internet: " + String(internetConnection() ? "avail" : "unavail"));
-    area.addLine("Modes: " + phyModes2String(ap_info));
-    area.addLine("Signal strength: " + String(ap_info.rssi) + "db");
-    // AP might not have assigned IP and gateway ip might differ from an ap ip
+    area.addLine("Auth: " + autoMode2String(ap_info.authmode));
+    area.addLine(
+        "WPS: " + String(ap_info.wps ? "ENABLED [!RISK]" : "Disabled (OK)")
+    );
+    area.addLine(
+        "Cipher: U=" + cypherType2String(ap_info.pairwise_cipher) +
+        " G=" + cypherType2String(ap_info.group_cipher)
+    );
+    area.addLine("Signal: " + String(ap_info.rssi) + " dBm");
+    area.addLine("Channel: " + String(ap_info.primary) + " (" + getChannelWidth(ap_info.second) + ")");
+    area.addLine("PHY: " + phyModes2String(ap_info));
+    area.addLine("BSSID: " + mac);
+    area.addLine("Vendor: " + vendor);
+    area.addLine("My IP: " + WiFi.localIP().toString());
+    area.addLine("Subnet: " + WiFi.subnetMask().toString());
     area.addLine("Gateway: " + WiFi.gatewayIP().toString());
-    area.addLine("My IP:" + WiFi.localIP().toString());
-    area.addLine("Channel: " + String(ap_info.primary) + " " + getChannelWidth(ap_info.second));
-    area.addLine("BSSID: " + mac); // sometimes MAC != BSSID (but we ignore that case)
-    area.addLine("Manufacturer: " + getManufacturer(mac));
-    area.addLine(
-        "Auth mode: " + autoMode2String(ap_info.authmode) + " WPA: " + String(ap_info.wps ? "enbld" : "dsbld")
-    );
-    area.addLine(
-        "Cypher uni: " + cypherType2String(ap_info.pairwise_cipher) +
-        " mulit: " + cypherType2String(ap_info.group_cipher)
-    );
+    area.addLine("DNS: " + WiFi.dnsIP().toString());
+    area.addLine("STA MAC: " + WiFi.macAddress());
+    area.addLine("Internet: " + String(hasNet ? "Available" : "Local / Offline"));
     area.addLine("Antenna: " + String(ap_info.ant));
 }
 

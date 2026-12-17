@@ -47,13 +47,14 @@ static void jd_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
 }
 
 static bool jd_start_wifi() {
-    if (!wifiConnected) { wifiDisconnect(); }
+    wifiDisconnect();
     ensureWifiPlatform();
     nvs_flash_init();
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     esp_err_t e = esp_wifi_init(&cfg);
     if (e != ESP_OK && e != ESP_ERR_WIFI_INIT_STATE) {
         Serial.printf("[JamDetect] wifi_init: %s\n", esp_err_to_name(e));
+        wifiDisconnect();
         return false;
     }
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
@@ -61,6 +62,7 @@ static bool jd_start_wifi() {
     e = esp_wifi_start();
     if (e != ESP_OK && e != ESP_ERR_WIFI_INIT_STATE) {
         Serial.printf("[JamDetect] wifi_start: %s\n", esp_err_to_name(e));
+        wifiDisconnect();
         return false;
     }
     esp_wifi_disconnect(); // drop any STA association so channel hopping isn't locked to one channel
@@ -76,7 +78,13 @@ static bool jd_start_wifi() {
 
 static void jd_stop_wifi() {
     wifiDisconnect();
-    vTaskDelay(1 / portTICK_RATE_MS);
+    vTaskDelay(pdMS_TO_TICKS(10));
+}
+
+static uint32_t jd_next_preset_threshold(uint32_t cur) {
+    if (cur < 10) return 10;
+    if (cur < 20) return 20;
+    return 5;
 }
 
 // Rates are unbounded, so normalise against twice the alert threshold: a channel
@@ -95,6 +103,7 @@ static void jd_normalize(const uint16_t *src, uint8_t *dst, uint32_t thr) {
 void jam_detect_setup() {
     returnToMenu = false;
     cleanlyStopWebUiForWiFiFeature();
+    wifiDisconnect();
 
     if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
         stopBLEStack();
@@ -109,7 +118,7 @@ void jam_detect_setup() {
     uint16_t peak[WifiSpectrumView::CH_MAX] = {0}; // peak-hold
     uint8_t lvl[WifiSpectrumView::CH_MAX] = {0};   // dps[] scaled to the 0-100 the view wants
     uint8_t lvlPeak[WifiSpectrumView::CH_MAX] = {0};
-    uint32_t threshold = 10; // deauth/s to flag (adjustable)
+    uint32_t threshold = 10; // deauth/s preset (SEL cycles 5/10/20 + resets peaks)
     int idx = 0;
     int attackCh = -1;
 
@@ -125,14 +134,16 @@ void jam_detect_setup() {
         return;
     }
     view.commit(lvl, JD_CHANNELS[0]);
-    view.status("CH" + String(JD_CHANNELS[0]) + " scanning  thr" + String(threshold) + "/s");
+    view.status("CH" + String(JD_CHANNELS[0]) + " thr:" + String(threshold) + "/s SEL:5/10/20");
+    (void)check(EscPress);
+    (void)check(SelPress);
 
     for (;;) {
         if (returnToMenu) break;
 
         uint8_t ch = JD_CHANNELS[idx];
         esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
-        vTaskDelay(5 / portTICK_PERIOD_MS); // brief radio settle (kept short vs the dwell)
+        vTaskDelay(pdMS_TO_TICKS(5)); // brief radio settle (kept short vs the dwell)
 
         jd_deauth = 0;
         jd_total = 0;
@@ -140,10 +151,7 @@ void jam_detect_setup() {
         // Sample the current channel for one short dwell. The deauth/sec rate is
         // extrapolated from however many frames we caught in this window:
         //   rate = deauths * (1000 / dwell_ms)
-        // so even a single deauth in a ~100ms window registers strongly.
-        // IMMEDIATE ALERT: we poll the live counter inside the dwell and, the
-        // moment the extrapolated rate reaches the threshold, we latch the alert
-        // and redraw RIGHT AWAY instead of waiting for the dwell to finish.
+        // IMMEDIATE ALERT: poll the live counter inside the dwell and latch immediately.
         bool tripped = false;
         uint32_t t0 = millis();
         uint32_t lastFrame = 0;
@@ -151,6 +159,14 @@ void jam_detect_setup() {
             if (check(EscPress)) {
                 returnToMenu = true;
                 break;
+            }
+            if (check(SelPress)) {
+                threshold = jd_next_preset_threshold(threshold);
+                memset(peak, 0, sizeof(peak));
+                memset(lvlPeak, 0, sizeof(lvlPeak));
+                jd_normalize(dps, lvl, threshold);
+                view.animate(lvl, lvlPeak, ch, attackCh >= 0);
+                view.status("THR " + String(threshold) + "/s (peaks reset)");
             }
             if ((check(UpPress) || check(NextPress)) && threshold < 250) threshold += 5;
             if ((check(DownPress) || check(PrevPress)) && threshold > 5) threshold -= 5;
@@ -167,7 +183,7 @@ void jam_detect_setup() {
                 lastFrame = millis();
                 view.animate(lvl, lvlPeak, ch, attackCh >= 0);
             }
-            vTaskDelay(5 / portTICK_PERIOD_MS);
+            vTaskDelay(pdMS_TO_TICKS(5));
         }
         if (returnToMenu) break;
 
@@ -178,8 +194,6 @@ void jam_detect_setup() {
 
         // worst channel currently at/over threshold (latched values persist
         // across the sweep so an attack stays flagged after we hop away).
-        // `tripped` guarantees the channel we just left is considered even if a
-        // later channel happens to read higher this redraw.
         attackCh = -1;
         uint16_t worst = 0;
         for (int i = 0; i < JD_NCH; i++) {
@@ -197,13 +211,25 @@ void jam_detect_setup() {
         view.animate(lvl, lvlPeak, ch, attackCh >= 0);
         view.commit(lvl, ch);
         if (attackCh >= 0) {
-            view.status(
-                "! ATTACK CH" + String(attackCh) + " " + String(dps[attackCh]) + "/s  thr" +
-                    String(threshold),
-                true
-            );
+            if (tftWidth >= 280) {
+                view.status(
+                    "! ATTACK CH" + String(attackCh) + " " + String(dps[attackCh]) + "/s thr:" +
+                        String(threshold) + "/s SEL:rst",
+                    true
+                );
+            } else {
+                view.status(
+                    "!ATK CH" + String(attackCh) + " " + String(dps[attackCh]) + "/s t:" +
+                        String(threshold) + " SEL:rst",
+                    true
+                );
+            }
         } else {
-            view.status("CH" + String(ch) + " clear  thr" + String(threshold) + "/s  UP/DN");
+            if (tftWidth >= 280) {
+                view.status("CH" + String(ch) + " clear thr:" + String(threshold) + "/s | SEL:5/10/20+rst");
+            } else {
+                view.status("CH" + String(ch) + " OK thr:" + String(threshold) + "/s SEL:5/10/20");
+            }
         }
 
         idx = (idx + 1) % JD_NCH;
